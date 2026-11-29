@@ -123,7 +123,7 @@ def test_archive_without_token_downloads_anonymously(tmp_path, monkeypatch):
     monkeypatch.setattr(updater, "REPO_ROOT", str(repo))
     monkeypatch.setattr(updater.github_auth, "load", lambda: "")
     monkeypatch.setattr(updater, "download_archive",
-                        lambda slug, branch, token: seen.append(token) or data)
+                        lambda url, token="", label="", timeout=None: seen.append(token) or data)
     monkeypatch.setattr(updater, "install_and_build", lambda: 0)
 
     assert updater.main([]) == 0
@@ -139,42 +139,56 @@ def test_archive_hints_at_the_token_when_the_download_needs_one(tmp_path, monkey
     monkeypatch.setattr(updater, "REPO_ROOT", str(repo))
     monkeypatch.setattr(updater.github_auth, "load", lambda: "")
 
-    def not_found(slug, branch, token):
+    def not_found(url, token="", label="", timeout=None):
         tried.append(token)
-        raise updater.urllib.error.HTTPError(slug, 404, "Not Found", None, None)
+        raise updater.urllib.error.HTTPError(url, 404, "Not Found", None, None)
 
     monkeypatch.setattr(updater, "download_archive", not_found)
 
     assert updater.main([]) == 1
 
     out = capsys.readouterr().out
-    assert tried == [""], "先匿名试一次"
+    assert len(tried) == len(updater.archive_candidates(
+        updater.version.REPOSITORY_SLUG, updater.version.REPOSITORY_BRANCH, ""))
+    assert set(tried) == {""}, "没凭据时所有源都是匿名下载"
     assert "404" in out
     assert "只读 Token" in out
     assert "没有 .git" in out
 
 
-def test_archive_retries_without_the_token_when_it_is_rejected(tmp_path, monkeypatch):
-    """凭据过期/被撤销（401）时不该整个更新失败：退回匿名再下一次。"""
-    repo = fake_repo(tmp_path)
-    data = make_archive({"common/version.py": b'VERSION = "1.2.3"\n'})
+def test_archive_candidates_try_mirrors_before_github():
+    """下载源顺序：国内镜像 → GitHub 官方 → 官方 API，只有最后那条带凭据。"""
+    slug = "AceovoeL/DouKeep-douyin-chat-export"
+    sources = updater.archive_candidates(slug, "main", "tok")
+
+    assert len(sources) == len(updater.ARCHIVE_MIRRORS) + 2
+    assert all(name.endswith("镜像站")
+               for name, _url, _tok in sources[:len(updater.ARCHIVE_MIRRORS)])
+    for (name, url, _tok), prefix in zip(sources, updater.ARCHIVE_MIRRORS):
+        assert url == prefix + updater.archive_source_url(slug, "main")
+    assert [name for name, _url, _tok in sources[-2:]] == ["GitHub 官方", "GitHub 官方 API"]
+    assert [tok for _name, _url, tok in sources] == [False] * (len(sources) - 1) + [True]
+
+
+def test_archive_uses_the_first_source_that_works(monkeypatch):
+    """第一个源就能下时不碰后面的源：换源只在真下不到时才发生。"""
     seen: list = []
-    monkeypatch.setattr(updater, "REPO_ROOT", str(repo))
-    monkeypatch.setattr(updater.github_auth, "load", lambda: "ghp_" + "b" * 36)
-    monkeypatch.setattr(updater, "install_and_build", lambda: 0)
+    monkeypatch.setattr(updater, "download_archive",
+                        lambda url, token="", label="", timeout=None: seen.append(label) or b"PK\x03\x04x")
 
-    def download(slug, branch, token):
-        seen.append(token)
-        if token:
-            raise updater.urllib.error.HTTPError(slug, 401, "Unauthorized", None, None)
-        return data
+    updater.download_code_archive("owner/repo", "main", "")
 
-    monkeypatch.setattr(updater, "download_archive", download)
+    assert len(seen) == 1
+    assert seen[0].endswith("镜像站")
 
-    assert updater.main([]) == 0
 
-    assert len(seen) == 2 and seen[0] != "" and seen[1] == ""
-    assert (repo / "common" / "version.py").read_bytes() == b'VERSION = "1.2.3"\n'
+def test_archive_skips_a_source_whose_reply_is_not_a_zip(monkeypatch):
+    """镜像偶尔会回一页 HTML（限流）：认出来、换下一个源，绝不拿它去解压覆盖项目。"""
+    replies = [b"<html>rate limited</html>", b"PK\x03\x04ok"]
+    monkeypatch.setattr(updater, "download_archive",
+                        lambda url, token="", label="", timeout=None: replies.pop(0))
+
+    assert updater.download_code_archive("owner/repo", "main", "") == b"PK\x03\x04ok"
 
 
 def test_archive_mode_replaces_code_and_keeps_data(tmp_path, monkeypatch):
@@ -183,7 +197,8 @@ def test_archive_mode_replaces_code_and_keeps_data(tmp_path, monkeypatch):
     data = make_archive({"common/version.py": b'VERSION = "1.2.3"\n', "README.md": b"new\n"})
     monkeypatch.setattr(updater, "REPO_ROOT", str(repo))
     monkeypatch.setattr(updater.github_auth, "load", lambda: "tok")
-    monkeypatch.setattr(updater, "download_archive", lambda slug, branch, token: data)
+    monkeypatch.setattr(updater, "download_archive",
+                        lambda url, token="", label="", timeout=None: data)
     monkeypatch.setattr(updater, "install_and_build", lambda: 0)
 
     assert updater.main([]) == 0
@@ -198,8 +213,8 @@ def test_archive_download_failure_is_reported(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(updater, "REPO_ROOT", str(repo))
     monkeypatch.setattr(updater.github_auth, "load", lambda: "tok")
 
-    def boom(slug, branch, token):
-        raise updater.urllib.error.HTTPError(slug, 404, "Not Found", None, None)
+    def boom(url, token="", label="", timeout=None):
+        raise updater.urllib.error.HTTPError(url, 404, "Not Found", None, None)
 
     monkeypatch.setattr(updater, "download_archive", boom)
 
@@ -259,9 +274,14 @@ def test_update_code_failure_skips_install_and_build(tmp_path, monkeypatch):
     assert updater.main([]) == updater.EXIT_DIRTY
 
 
-def test_archive_url_points_at_the_api_zipball():
-    url = updater.archive_url("AceovoeL/DouKeep-douyin-chat-export", "main")
-    assert url == "https://api.github.com/repos/AceovoeL/DouKeep-douyin-chat-export/zipball/main"
+def test_archive_urls_point_at_the_zip_and_the_api():
+    """镜像就是在官方代码包地址前面拼一段；API 的 zipball 是唯一能带凭据的那个。"""
+    slug = "AceovoeL/DouKeep-douyin-chat-export"
+
+    assert (updater.archive_source_url(slug, "main")
+            == "https://github.com/AceovoeL/DouKeep-douyin-chat-export/archive/refs/heads/main.zip")
+    assert (updater.api_archive_url(slug, "main")
+            == "https://api.github.com/repos/AceovoeL/DouKeep-douyin-chat-export/zipball/main")
 
 
 # ── 前端构建（「一键更新」和面板「重启服务」共用这一段） ───────────────────
@@ -399,10 +419,12 @@ def test_download_headers_only_carry_a_token_when_there_is_one(monkeypatch):
 
     monkeypatch.setattr(updater.urllib.request, "urlopen", fake_urlopen)
 
-    updater.download_archive("owner/repo", "main", "")
+    url = "https://example.test/repo.zip"
+    updater.download_archive(url, "", "GitHub 官方")
     assert "authorization" not in seen["headers"]
+    assert seen["headers"]["accept"] == "*/*", "不带凭据时不必发 GitHub 专用的 Accept 头"
 
-    updater.download_archive("owner/repo", "main", "tok")
+    updater.download_archive(url, "tok", "GitHub 官方 API")
     assert seen["headers"]["authorization"] == "Bearer tok"
 
 
@@ -412,11 +434,11 @@ def test_download_reports_percent_progress_and_keeps_the_bytes(monkeypatch, caps
     monkeypatch.setattr(updater.urllib.request, "urlopen",
                         lambda *a, **k: FakeResponse(payload, chunk=1024))
 
-    data = updater.download_archive("owner/repo", "main", "tok")
+    data = updater.download_archive("https://example.test/repo.zip", "tok", "镜像站")
 
     assert data == payload, "报了进度也不能把下载内容弄坏"
     out = capsys.readouterr().out
-    assert "正在下载代码包（共 10 KB）" in out
+    assert "下载代码包（共 10 KB）" in out
     progress = [line for line in out.splitlines() if "已下载" in line]
     assert 2 <= len(progress) <= 12, progress
     assert any("100%" in line for line in progress), progress
@@ -430,7 +452,7 @@ def test_download_reports_by_time_when_the_size_is_unknown(monkeypatch, capsys):
                         lambda *a, **k: FakeResponse(payload, chunk=1024, headers={}))
     monkeypatch.setattr(updater, "time", FakeClock(step=10.0))
 
-    data = updater.download_archive("owner/repo", "main", "tok")
+    data = updater.download_archive("https://example.test/repo.zip", "tok", "镜像站")
 
     assert data == payload
     out = capsys.readouterr().out
@@ -445,9 +467,9 @@ def test_download_progress_finishes_on_a_single_chunk(monkeypatch, capsys):
     monkeypatch.setattr(updater.urllib.request, "urlopen",
                         lambda *a, **k: FakeResponse(payload, chunk=1024))
 
-    assert updater.download_archive("owner/repo", "main", "tok") == payload
+    assert updater.download_archive("https://example.test/repo.zip", "tok", "镜像站") == payload
 
     out = capsys.readouterr().out
-    assert "正在下载代码包" in out
+    assert "下载代码包" in out
     assert "下载完成" in out
 
