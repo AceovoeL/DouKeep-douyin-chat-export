@@ -12,9 +12,10 @@
 * **有 git 的目录**（自己 clone 下来的）：``git pull --ff-only``，能先检查有没有
   未提交的改动，也只会动有变化的部分。
 * **没有 git 的目录**（从别的电脑整体拷贝过来的副本、ZIP 解压出来的目录，或者这台
-  机器压根没装 git）：走 GitHub API 下载默认分支的代码包，解压后覆盖项目里的代码
-  文件。这条路**不需要凭据** —— 本项目的仓库是公开的，匿名就能下。只有当项目被
-  放回你自己的**私有仓库**时，才要先在面板「关于」页填那个只读 Token（见
+  机器压根没装 git）：下载默认分支的代码包，解压后覆盖项目里的代码文件。下载**优先
+  走国内镜像**（GitHub 直连在国内经常超时、下一半断流），镜像全都连不上才回落到
+  GitHub 官方。这条路**不需要凭据** —— 本项目的仓库是公开的，匿名就能下。只有当项目
+  被放回你自己的**私有仓库**时，才要先在面板「关于」页填那个只读 Token（见
   ``common/github_auth.py``）；真下不到时脚本会把该去哪儿填说清楚。下载过程会
   **边下边报进度**（已下载多少 / 共多少 / 百分之几），免得看着像卡死。
 
@@ -39,6 +40,7 @@ import io
 import os
 import re
 import shutil
+import http.client
 import subprocess
 import sys
 import tempfile
@@ -154,8 +156,20 @@ def untracked_paths() -> list[str]:
 #: GitHub API 的仓库接口前缀
 GITHUB_API = "https://api.github.com"
 
+#: 代码包的国内镜像：把 GitHub 的下载地址原样拼在这些前缀后面即可，内容一模一样。
+#: 顺序按实测的回包速度排，谁先回得来就用谁；这些都不通才去 GitHub 官方
+#: （见 ``archive_candidates``）。只留能实测通的地址，连不上的挂在这里只会白等。
+ARCHIVE_MIRRORS = (
+    "https://gh-proxy.com/",
+    "https://ghproxy.net/",
+)
+
 #: 下载代码包的超时时间（秒）。代码包只有几 MB，是国内网络最容易卡的一步。
 DOWNLOAD_TIMEOUT = 180
+
+#: 试镜像时每个源最多等这么久（秒）：镜像连不上要赶紧换下一个，别让人对着卡住的进度条。
+#: 放宽到 25 秒是因为慢的那个镜像实测要十几秒才回第一个字节。
+MIRROR_TIMEOUT = 25
 
 #: 下载时每次读多少字节
 DOWNLOAD_CHUNK = 64 * 1024
@@ -196,35 +210,56 @@ def git_available() -> bool:
     return shutil.which("git") is not None
 
 
-def archive_url(slug: str, branch: str) -> str:
-    """分支代码包的下载地址（GitHub 的 zipball 接口）。"""
+def archive_source_url(slug: str, branch: str) -> str:
+    """GitHub 官方的分支代码包地址（会 302 到 codeload；镜像就是把它拼在自己后面）。"""
+    return f"https://github.com/{slug}/archive/refs/heads/{branch}.zip"
+
+
+def api_archive_url(slug: str, branch: str) -> str:
+    """GitHub API 的 zipball 接口 —— 唯一认凭据的下载地址（私有仓库只能走这条）。"""
     return f"{GITHUB_API}/repos/{slug}/zipball/{branch}"
 
 
-def download_archive(slug: str, branch: str, token: str) -> bytes:
-    """下载分支代码包，返回 zip 的原始字节；``token`` 为空就是不认证地下载。
+def archive_candidates(slug: str, branch: str, token: str) -> list[tuple[str, str, bool]]:
+    """按尝试顺序给出 (名字, 地址, 能否带凭据)。
 
-    走 API 的 zipball 接口而不是 ``github.com/<slug>/archive/refs/heads/<branch>.zip``：
-    后者只认浏览器登录态的 cookie，Token 递过去也当没看见（私有仓库会直接 404）。
-    zipball 会 302 到 codeload，urllib 跟随跳转时会保留 Authorization 头，
-    私有仓库照样下得下来。
+    国内镜像排在 GitHub 官方前面：官方直连经常超时或者下一半断流，镜像只是把同一个
+    地址转一手，内容完全一样。最后一条是官方 API 的 zipball，只有它认凭据 ——
+    私有仓库靠它，公开仓库基本轮不到。
+    """
+    official = archive_source_url(slug, branch)
+    sources = [(f"{prefix.split('//', 1)[-1].rstrip('/')} 镜像站", prefix + official, False)
+               for prefix in ARCHIVE_MIRRORS]
+    sources.append(("GitHub 官方", official, False))
+    if token:
+        sources.append(("GitHub 官方 API", api_archive_url(slug, branch), True))
+    return sources
+
+
+def download_archive(url: str, token: str = "", label: str = "",
+                     timeout: float = DOWNLOAD_TIMEOUT) -> bytes:
+    """下载 ``url`` 上的代码包，返回 zip 的原始字节；``token`` 为空就是不认证地下载。
+
+    凭据只发给 api.github.com：镜像和 github.com 都是别人家的地址，把 Token 递过去
+    等于白送，所以只有调用方明确允许时才带（见 ``archive_candidates``）。
 
     **边下边报进度**：这一步在国内网络上可能耗掉半分钟以上，日志里一直没动静的话
     用户会以为卡死了。每读一块就更新「已下载多少 / 共多少（百分之几）」，
     但只按一定的间隔打行，免得把日志刷爆。
     """
     headers = {
-        "Accept": "application/vnd.github+json",
+        "Accept": "*/*",
         "User-Agent": "douyin-chat-export-updater",
     }
-    if token:                       # 公开仓库不带这个头也能下；私有仓库必须有
+    if token:                       # 只有官方 API 认这个头；公开仓库不带也能下
+        headers["Accept"] = "application/vnd.github+json"
         headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(archive_url(slug, branch), headers=headers)
+    request = urllib.request.Request(url, headers=headers)
     started = time.monotonic()
-    with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         total = response_length(response)
         hint = f"（共 {format_size(total)}）" if total else "（总大小未知）"
-        print(f"[i] 正在下载代码包{hint}…", flush=True)
+        print(f"[i] 正在使用 {label or '下载源'}下载代码包{hint}…", flush=True)
         parts: list[bytes] = []
         done = 0
         next_step = DOWNLOAD_REPORT_STEP
@@ -348,21 +383,43 @@ def version_on_disk() -> str:
 
 
 def download_code_archive(slug: str, branch: str, token: str) -> bytes:
-    """下载代码包：有凭据就用凭据，凭据被拒（401 / 403）就退回匿名再试一次。
+    """挨个下载源试过去，第一个拿到完整代码包的就用；全都不行才报错。
 
-    公开仓库匿名就能下，所以「Token 过期/被撤销」不该让更新彻底做不成 —— 先按不带
-    凭据的方式再来一次。两次都不行就照实往上抛，由调用方给出「去哪儿填 Token」的提示
-    （见 ``archive_auth_hint``）。
+    顺序见 ``archive_candidates``：国内镜像 → GitHub 官方 → 官方 API（带凭据）。
+    某个源超时、报错、或者回的根本不是 zip（有的镜像限流时回一页 HTML），都只打印一行
+    换下一个，所以「镜像挂了」不会让更新做不成，最差也就是比平时慢一点。
+
+    全都失败时把最后一次的错误往上抛：如果那是 401 / 403 / 404，调用方就能顺着
+    ``archive_auth_hint`` 提示「去哪儿填 Token」。
     """
-    if not token:
-        return download_archive(slug, branch, "")
-    try:
-        return download_archive(slug, branch, token)
-    except urllib.error.HTTPError as exc:
-        if exc.code not in (401, 403):
-            raise
-        print(f"[-] 带凭据的下载被拒（HTTP {exc.code}），改用不带凭据的方式再试一次", flush=True)
-        return download_archive(slug, branch, "")
+    failures: list[str] = []
+    last_error: Exception | None = None
+    for name, url, usable_token in archive_candidates(slug, branch, token):
+        try:
+            data = download_archive(
+                url,
+                token if usable_token else "",
+                name,
+                timeout=DOWNLOAD_TIMEOUT if usable_token else MIRROR_TIMEOUT,
+            )
+        except urllib.error.HTTPError as exc:
+            last_error = exc
+            failures.append(f"{name} 返回 HTTP {exc.code}")
+            print(f"[-] {name}返回 HTTP {exc.code}，换下一个下载源", flush=True)
+            continue
+        except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
+            last_error = exc
+            failures.append(f"{name} 连不上")
+            print(f"[-] {name}连不上（{exc}），换下一个下载源", flush=True)
+            continue
+        if not data.startswith(b"PK"):
+            failures.append(f"{name} 返回的不是代码包")
+            print(f"[-] {name}返回的不是代码包，换下一个下载源", flush=True)
+            continue
+        return data
+    if isinstance(last_error, urllib.error.HTTPError):
+        raise last_error
+    raise urllib.error.URLError("所有下载源都不可用：" + "；".join(failures))
 
 
 def archive_auth_hint() -> str:
@@ -390,8 +447,7 @@ def update_code_via_archive() -> int:
     slug = version.REPOSITORY_SLUG
     branch = version.REPOSITORY_BRANCH
     # 不分「先检查有没有 Token」：公开仓库匿名就能下，拿不到代码包时再回头提示填凭据
-    step(f"从 GitHub 下载 {slug} 的 {branch} 分支代码包"
-         f"（{'带凭据' if token else '不带凭据'}）")
+    step(f"下载 {slug} 的 {branch} 分支代码包")
     try:
         data = download_code_archive(slug, branch, token)
     except urllib.error.HTTPError as exc:
