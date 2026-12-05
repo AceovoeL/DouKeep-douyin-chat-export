@@ -2069,7 +2069,13 @@ watch(() => props.jumpToSeq, async (seq) => {
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  background: var(--bg-primary);
+  /* 聊天区本身也是一块磨砂玻璃：底层的淡色光透过它，才不会白得像张纸 */
+  background:
+    linear-gradient(133deg, color-mix(in srgb, #ffffff 8%, transparent) 0%, transparent 42%),
+    linear-gradient(180deg,
+      color-mix(in srgb, var(--bg-primary) 64%, transparent),
+      color-mix(in srgb, var(--bg-primary) 48%, transparent));
+  /* 这一层是整块聊天区，量大：只做半透明，不加实时模糊，免得滚动掉帧 */
   position: relative;
 }
 
@@ -2090,9 +2096,11 @@ watch(() => props.jumpToSeq, async (seq) => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 20px;
-  border-bottom: 1px solid var(--border-color);
-  background: var(--bg-secondary);
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--border-soft);
+  background: color-mix(in srgb, var(--bg-secondary) 82%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  backdrop-filter: blur(14px) saturate(1.2);
   gap: 8px 12px;
   /* 会话名长、屏幕窄的时候让这行自己换行：以前不许换行，名字会把
      「设置"我"」那颗按钮挤出屏幕右边，手机上就再也点不到了。 */
@@ -2107,8 +2115,9 @@ watch(() => props.jumpToSeq, async (seq) => {
   min-width: 0;
 }
 .msg-header h3 {
-  font-size: 15px;
+  font-size: 15.5px;
   font-weight: 600;
+  letter-spacing: 0.01em;
   /* 能被压窄 + 省略号，长名字才不会把整行撑爆 */
   min-width: 0;
   overflow: hidden;
@@ -2123,16 +2132,20 @@ watch(() => props.jumpToSeq, async (seq) => {
 
 .msg-pick-self {
   margin-left: auto;
-  padding: 4px 12px;
-  border: 1px solid var(--border-color);
-  border-radius: 14px;
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
+  padding: 5px 13px;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  background: var(--surface-soft);
+  color: var(--text-secondary);
   font-size: 12px;
   cursor: pointer;
   flex-shrink: 0;
+  transition: color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
 }
-.msg-pick-self:hover { border-color: var(--accent); }
+.msg-pick-self:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
 .msg-pick-self.picked { border-color: var(--accent); color: var(--accent); }
 /* 名字是自动认出来的（用户还没手工选过）时，标记一下 —— 点开随时能改 */
 .msg-pick-self-auto { color: var(--text-muted); font-size: 11px; }
@@ -2205,6 +2218,10 @@ watch(() => props.jumpToSeq, async (seq) => {
   flex: none;
   min-height: auto;
   height: auto;
+  /* 截图模式要能整页导出，底色保持实色，别把底光截进去 */
+  background: var(--bg-primary);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 .msg-list-static {
   flex: none;
@@ -3283,6 +3300,11 @@ watch(() => props.jumpToSeq, async (seq) => {
   flex-shrink: 0;
   margin-top: 2px;
   overflow: hidden;
+  color: var(--text-secondary);
+  background: linear-gradient(150deg,
+    color-mix(in srgb, var(--accent) 16%, var(--bg-tertiary)),
+    var(--bg-tertiary));
+  box-shadow: var(--shadow-sm);
 }
 .msg-avatar img {
   width: 100%;
@@ -3314,8 +3336,10 @@ watch(() => props.jumpToSeq, async (seq) => {
 
 .msg-sender {
   font-size: var(--msg-sender-size);
+  font-weight: 500;
+  letter-spacing: 0.2px;
   color: var(--text-muted);
-  margin-bottom: 3px;
+  margin-bottom: 4px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -3347,8 +3371,7 @@ watch(() => props.jumpToSeq, async (seq) => {
   max-width: 100%;
   word-break: break-word;
   white-space: pre-wrap;
-  box-shadow: var(--shadow-sm);
-  border: 1px solid color-mix(in srgb, var(--text-primary) 5%, transparent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16), 0 12px 26px -20px rgba(0, 0, 0, 0.6);
 }
 .msg-item.msg-self > .msg-body > .msg-bubble {
   background: var(--bg-message-self);
@@ -3356,6 +3379,8 @@ watch(() => props.jumpToSeq, async (seq) => {
   border: none;
   border-top-left-radius: var(--bubble-radius);
   border-top-right-radius: 4px;
+  box-shadow: 0 2px 10px -6px color-mix(in srgb, var(--accent) 65%, transparent),
+              0 12px 26px -22px rgba(0, 0, 0, 0.55);
 }
 
 /* 气泡装饰：图片自带 FlexData，九宫格切片、边框宽度和文字安全区都换算成
@@ -3895,7 +3920,10 @@ watch(() => props.jumpToSeq, async (seq) => {
 .msg-time {
   font-size: var(--msg-time-size);
   color: var(--text-muted);
-  margin-top: 3px;
+  margin-top: 4px;
+  letter-spacing: 0.2px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
 }
 .msg-item.msg-self > .msg-body > .msg-time {
   text-align: right;

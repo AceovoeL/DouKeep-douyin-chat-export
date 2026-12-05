@@ -28,9 +28,20 @@ def test_round_trip_commit_count():
 
 
 def test_invalid_versions_are_rejected():
-    for bad in ("", "1.0", "1.0.0.0", "v1.0.0", "1.0.x", "2.0.0", "1.0.10"):
+    for bad in ("", "1.0", "1.0.0.0", "v1.0.0", "1.0.x"):
         assert version.commit_count_for(bad) is None
         assert version.version_key(bad) == (0, 0, 0)
+
+
+def test_out_of_range_numbers_still_compare():
+    """老换算表只覆盖 1.x（1.0.0 → 1.9.9），但版本号本身还要能比大小：
+    2.0.0、1.0.10 这种号「没有序号」不等于「不是版本号」。"""
+    assert version.commit_count_for("2.0.0") is None
+    assert version.commit_count_for("1.0.10") is None
+    assert version.version_key("2.0.0") == (2, 0, 0)
+    assert version.version_key("1.0.10") == (1, 0, 10)
+    assert version.version_key("1.9.0") > version.version_key("1.8.6")
+    assert version.version_key("2.0.0") > version.version_key("1.9.9")
 
 
 def test_shipped_version_is_a_legal_version():

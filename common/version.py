@@ -19,9 +19,10 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 #: 本项目当前版本（发版时手写的号，不跟 commit 数挂钩）。
 #: 2026-10-03 迁到新仓库 DouKeep-douyin-chat-export（从空仓库重开、旧历史不带过去），
 #: 版本号随新仓库从 1.0.0 重新开始。
-VERSION = "1.8.6"
+VERSION = "1.9.0"
 
-#: 版本号第一位默认是 1，一个「大版本」内共 100 个小版本（1.0.0 → 1.9.9）。
+#: 老换算表按 1.x 写（1.0.0 → 1.9.9），现在只给 version_string / commit_count_for 用；
+#: 版本比较走 version_key，跨大版本号（比如 2.0.0）也能正常比大小。
 _BASE_MAJOR = 1
 _STEPS_PER_MINOR = 10
 
@@ -76,11 +77,14 @@ def commit_count_for(version: str) -> int | None:
 
 
 def version_key(version: str) -> tuple[int, int, int]:
-    """把版本号变成可比较的元组，非法版本当作 0.0.0（只看版本号，不看 commit）。"""
-    count = commit_count_for(version)
-    if count is None:
-        return (0, 0, 0)
+    """把版本号变成可比较的元组，非法版本当作 0.0.0（只看版本号，不看 commit）。
+
+    不要求第一位等于 _BASE_MAJOR：像 2.0.0 这种跳大版本的号也要能比大小，
+    不然升上大版本以后，「检查更新」会把它当成读不到版本号。
+    """
     parts = str(version).strip().split(".")
+    if len(parts) != 3 or not all(part.isdigit() for part in parts):
+        return (0, 0, 0)
     return (int(parts[0]), int(parts[1]), int(parts[2]))
 
 

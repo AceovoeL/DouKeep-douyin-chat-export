@@ -176,23 +176,20 @@ function themeDotColor(t) {
 
 applyAppearance(appearance.value, { theme: overrideId.value || undefined })
 
-// 主题切换时临时开启颜色过渡，避免首次渲染和后续交互都被 transition 影响
-let themeAnimTimer = null
+// 主题切换：整页快照交叉淡化。以前给每个元素挂颜色过渡，长会话里上万个节点
+// 同时重算样式、重绘文字，切一次掉一次帧；快照淡化只花两张位图，跟元素数量无关。
 function applyTheme(id, animate = false) {
   // id 为 null 表示「跟随服务器样式」；否则只是本机临时覆盖，不影响别人。
   overrideId.value = id || null
   setThemeOverride(id || null)
-  applyAppearance(appearance.value, { theme: id || undefined })
-  if (!animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-  const root = document.documentElement
-  root.classList.add('theme-anim')
-  clearTimeout(themeAnimTimer)
-  themeAnimTimer = setTimeout(() => root.classList.remove('theme-anim'), 320)
+  const paint = () => applyAppearance(appearance.value, { theme: id || undefined })
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  if (!animate || reduce || typeof document.startViewTransition !== 'function') {
+    paint()
+    return
+  }
+  document.startViewTransition(paint)
 }
-onUnmounted(() => {
-  clearTimeout(themeAnimTimer)
-  document.documentElement.classList.remove('theme-anim')
-})
 
 // 从列表点进来时会话对象已经带火花/采集时间；搜索结果只带 id 和名字，
 // 这时后台补一次会话详情再合并，头部才能显示火花、数据洞察才有截止时间。
@@ -353,8 +350,9 @@ async function openConversation(conv) {
 @media (max-width: 600px) {
   .search-slot { width: 100%; box-shadow: none; }
 }
-.search-toggle { padding: 5px 10px; background: var(--bg-secondary); color: var(--text-secondary); border: 1px solid var(--border-color); border-radius: 6px; font-size: 12px; cursor: pointer; white-space: nowrap; transition: color var(--dur-fast), border-color var(--dur-fast), transform var(--dur-fast); }
-.search-toggle:hover:not(:disabled), .search-toggle[aria-expanded="true"] { color: var(--accent); border-color: var(--accent); }
+.search-toggle { padding: 6px 13px; background: var(--surface-soft); color: var(--text-secondary); border: 1px solid transparent; border-radius: 999px; font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
+.search-toggle:hover:not(:disabled) { color: var(--text-primary); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.search-toggle[aria-expanded="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .search-toggle:active:not(:disabled) { transform: scale(0.97); }
 .search-toggle:disabled { opacity: .4; cursor: default; }
 .toolbar-cutoff { font-size: 12px; color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -364,17 +362,23 @@ async function openConversation(conv) {
   align-items: center;
   justify-content: center;
   height: 100vh;
-  background: var(--bg-primary);
+  background: color-mix(in srgb, var(--bg-primary) 58%, transparent);
+  -webkit-backdrop-filter: blur(26px) saturate(1.2);
+  backdrop-filter: blur(26px) saturate(1.2);
 }
 .login-box {
   text-align: center;
   padding: 40px;
-  background: var(--bg-secondary);
-  border-radius: 16px;
-  border: 1px solid var(--border-color);
+  background: linear-gradient(158deg,
+    color-mix(in srgb, var(--bg-secondary) 84%, transparent),
+    color-mix(in srgb, var(--bg-secondary) 66%, transparent));
+  -webkit-backdrop-filter: blur(26px) saturate(1.4);
+  backdrop-filter: blur(26px) saturate(1.4);
+  border-radius: 20px;
+  border: 1px solid var(--border-soft);
   min-width: 300px;
   animation: login-in var(--dur-base) var(--ease-out) both;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 24px 64px -24px rgba(0, 0, 0, 0.55);
 }
 @keyframes login-in {
   from { opacity: 0; transform: translateY(10px) scale(0.985); }
@@ -398,9 +402,9 @@ async function openConversation(conv) {
 }
 .login-input {
   padding: 10px 14px;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--bg-primary);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 12%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-primary) 70%, transparent);
   color: var(--text-primary);
   font-size: 15px;
   outline: none;
@@ -473,10 +477,15 @@ async function openConversation(conv) {
 .app-toolbar {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 11px 20px;
-  background: var(--bg-secondary);
-  border-bottom: 1px solid var(--border-color);
+  gap: 12px;
+  padding: 12px 20px;
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--bg-secondary) 62%, transparent),
+    color-mix(in srgb, var(--bg-secondary) 44%, transparent));
+  -webkit-backdrop-filter: blur(22px) saturate(1.35);
+  backdrop-filter: blur(22px) saturate(1.35);
+  border-bottom: 1px solid var(--border-soft);
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--text-primary) 4%, transparent);
   /* 工具栏永远不许被内容压扁：它是唯一能开侧栏的地方，被压没了就出不去了 */
   flex-shrink: 0;
 }
@@ -497,11 +506,11 @@ async function openConversation(conv) {
 }
 .app-title::before {
   content: "";
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 20%, transparent);
+  width: 10px;
+  height: 10px;
+  border-radius: 4px;
+  background: linear-gradient(140deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #fff));
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 
@@ -516,19 +525,22 @@ async function openConversation(conv) {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.15);
+  border: 1px solid transparent;
   cursor: pointer;
-  transition: transform 0.15s, box-shadow 0.15s;
+  opacity: 0.55;
+  transition: transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
   padding: 0;
 }
 
 .theme-btn:hover {
   transform: scale(1.15);
+  opacity: 0.9;
 }
 
+/* 选中的那颗不再套一圈强调色：亮起来、稍微放大就够了 */
 .theme-btn.active {
-  transform: scale(1.1);
-  box-shadow: 0 0 0 2px var(--bg-secondary), 0 0 0 4px var(--accent);
+  opacity: 1;
+  transform: scale(1.15);
 }
 .theme-btn:active {
   transform: scale(0.88);
@@ -545,18 +557,22 @@ async function openConversation(conv) {
 
 .sidebar-toggle {
   display: flex;
-  background: none;
-  border: none;
-  color: var(--text-primary);
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-soft);
+  border: 1px solid transparent;
+  color: var(--text-secondary);
   font-size: 22px;
   cursor: pointer;
-  padding: 4px 8px;
-  border-radius: 4px;
+  padding: 5px 8px;
+  border-radius: 10px;
   flex-shrink: 0;
-  transition: background var(--dur-fast), transform var(--dur-fast);
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 .sidebar-toggle:hover {
-  background: var(--bg-tertiary);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  color: var(--accent);
 }
 .sidebar-toggle:active {
   transform: scale(0.94);
@@ -605,7 +621,9 @@ async function openConversation(conv) {
     display: block;
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.5);
+    background: color-mix(in srgb, #05060a 44%, transparent);
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
     z-index: 999;
     opacity: 0;
     pointer-events: none;

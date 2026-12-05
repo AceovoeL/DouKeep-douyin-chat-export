@@ -577,6 +577,11 @@ async def startup():
         print(f"[i] 已清除 {len(unmarked)} 个文件的下载标记，下次双击启动脚本不会再弹安全警告", flush=True)
     init_db()
     config.ensure_api_token()
+    # 外观设置里删掉了查看器的行高 / 头像大小 / 会话列表宽度：老配置里改过的值
+    # 在这儿一次性写回默认（标记存在 panel_config.json 里，以后不再动）。
+    _cfg = config.load_config()
+    if appearance_cfg.reset_removed_viewer_layout(_cfg):
+        config.save_config(_cfg)
     # 「面板上这个 Token 是谁」不急，但面板一打开就要显示：趁启动的空档先在后台问一次
     # （它只是开个线程，不挡服务起来；问不到也不影响，面板那边只从缓存里取，不等网络）。
     warm_github_login()

@@ -115,11 +115,8 @@ VIEWER_LAYOUT_DEFAULTS: dict[str, tuple[float, float, float]] = {
     # 1 就是"跟文字一样大"，默认值保持原样。
     "emojiScale": (1.0, 0.5, 2.5),
     "listFontSize": (13.0, 10.0, 18.0),
-    "lineHeight": (1.55, 1.2, 2.0),
     "bubbleRadius": (14.0, 0.0, 32.0),
-    "avatarSize": (36.0, 20.0, 64.0),
     "messageGap": (3.0, 0.0, 24.0),
-    "sidebarWidth": (300.0, 200.0, 420.0),
     # 表情包、图片、视频分开控制最大边长（默认值＝原来的观感，不改也不会变样）
     "emojiMaxSize": (240.0, 40.0, 320.0),
     "imageMaxSize": (240.0, 120.0, 600.0),
@@ -140,9 +137,22 @@ VIEWER_LAYOUT_DEFAULTS: dict[str, tuple[float, float, float]] = {
     "emojiOffsetY": (0.0, -1.0, 1.0),
 }
 
-# 小数位：这些字段是"几倍""多少行高"以及"可以填小数"的间距，保留 2 位；
+# ── 已删掉的查看器布局项（只给升级时的一次性复位用） ──
+# 这一版把「行高 / 头像大小 / 会话列表宽度」从外观设置里去掉：查看器改用样式表里
+# 写死的默认值。老配置里改过这几项的人没有入口再调回来了，所以升级后第一次启动
+# 时统一写回默认，并在配置里留一个标记 —— 只做这一次，之后再怎么改都不动它。
+REMOVED_VIEWER_LAYOUT: dict[str, float] = {
+    "lineHeight": 1.55,
+    "avatarSize": 36,
+    "sidebarWidth": 300,
+}
+
+#: 复位标记写在 panel_config.json 顶层（和外观字段分开，互不干扰）。
+REMOVED_VIEWER_LAYOUT_RESET_KEY = "viewer_layout_trimmed_reset"
+
+# 小数位：这些字段是"几倍"以及"可以填小数"的间距，保留 2 位；
 # 其余取整（阴影是 0-3 的档位）。
-_FLOAT_KEYS = {"fontScale", "lineHeight", "emojiScale", "letterSpacing",
+_FLOAT_KEYS = {"fontScale", "emojiScale", "letterSpacing",
                "emojiOffsetX", "emojiOffsetY"}
 
 
@@ -334,6 +344,26 @@ def load_appearance(config: dict | None = None) -> dict:
         config = _config.load_config()
     raw = config.get("appearance") if isinstance(config, dict) else None
     return normalize_appearance(raw)
+
+
+def reset_removed_viewer_layout(config: dict) -> bool:
+    """把已删掉的查看器布局项写回默认值，只在升级后做一次。
+
+    返回 True 表示这份配置被改动过，调用方负责存盘。标记只写在配置顶层，
+    外观字段本身不动（下一次保存外观时，这几项会被 normalize 丢掉）。
+    """
+    if not isinstance(config, dict):
+        return False
+    if config.get(REMOVED_VIEWER_LAYOUT_RESET_KEY):
+        return False
+    config[REMOVED_VIEWER_LAYOUT_RESET_KEY] = True
+    appearance = config.get("appearance")
+    viewer = appearance.get("viewer") if isinstance(appearance, dict) else None
+    layout = viewer.get("layout") if isinstance(viewer, dict) else None
+    if isinstance(layout, dict):
+        for key, value in REMOVED_VIEWER_LAYOUT.items():
+            layout[key] = value
+    return True
 
 
 def merge_appearance(base: dict, patch) -> dict:

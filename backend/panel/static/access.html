@@ -46,6 +46,39 @@ button:hover { background: var(--accent2); }
   background: var(--red-bg); color: var(--red); border: 1px solid var(--red);
 }
 .tip { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); color: var(--text3); font-size: 12px; }
+
+/* 跟控制面板同一套材料：底下铺一层光斑，卡片是一块磨砂玻璃 */
+body {
+  background:
+    radial-gradient(46vw 40vh at 12% 4%, color-mix(in srgb, var(--accent) 30%, transparent), transparent 68%),
+    radial-gradient(40vw 36vh at 92% 18%, color-mix(in srgb, var(--accent2) 24%, transparent), transparent 70%),
+    var(--bg);
+}
+.card {
+  position: relative; z-index: 1;
+  background: linear-gradient(158deg,
+    color-mix(in srgb, var(--surface) 86%, transparent),
+    color-mix(in srgb, var(--surface) 66%, transparent));
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
+  border: 1px solid color-mix(in srgb, var(--text) 13%, transparent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12),
+              0 32px 76px -44px rgba(0, 0, 0, 0.72),
+              inset 0 1px 0 color-mix(in srgb, var(--text) 12%, transparent);
+}
+.card .brand i { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent); }
+input[type=password] {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--bg3) 56%, transparent);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+input[type=password]:focus {
+  border-color: transparent;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--text) 13%, transparent);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .card { background: var(--surface); }
+}
 </style>
 </head>
 <body>

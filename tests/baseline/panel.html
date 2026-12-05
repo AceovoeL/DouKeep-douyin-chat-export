@@ -1355,18 +1355,425 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
   .nav-item { padding: 7px 4px; }
 }
 
+/* ── 界面刷新：更现代的层次、圆角与交互反馈 ──
+   只改长相，不动任何功能的位置与分组。颜色仍全部取自主题变量，
+   所以四套内置主题和「自定义」都自动跟着变。 */
+/* 这几个变量引用了主题色（--bg2 / --accent / --border / --text），必须写在 body 上：
+   主题色是在 body 的 [data-theme] 块里定义的，写在 :root 上会解析成无效值，
+   卡片和弹窗就会丢掉背景色（浅色主题下弹窗变成透明的一层雾）。 */
+body {
+  --radius-lg: 18px;
+  --radius-md: 12px;
+  /* 焦点圈用中性的文字色，不套一圈强调色 */
+  --ring: 0 0 0 3px color-mix(in srgb, var(--text) 15%, transparent);
+  --surface-grad: linear-gradient(180deg,
+    color-mix(in srgb, var(--bg2) 94%, var(--accent) 3%), var(--bg2));
+  --hairline: color-mix(in srgb, var(--border) 82%, transparent);
+}
+
+/* 深色主题下不描边，靠把卡片表面提亮一档来分层（提亮是混白，不是加白线） */
+[data-theme="dark"], [data-theme="ocean"], [data-theme="purple"] {
+  --surface-grad: linear-gradient(180deg,
+    color-mix(in srgb, var(--bg2) 91%, #ffffff 9%), var(--bg2));
+}
+
+body {
+  background:
+    radial-gradient(1200px 560px at 50% -16%,
+      color-mix(in srgb, var(--accent) 9%, transparent), transparent 62%),
+    var(--bg);
+  background-attachment: fixed;
+}
+
+/* 侧栏：半透明玻璃 + 更圆、更有反馈的导航 */
+.sidebar {
+  background: color-mix(in srgb, var(--bg2) 84%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(1.15);
+  backdrop-filter: blur(16px) saturate(1.15);
+  border-right: 1px solid var(--hairline);
+}
+.brand { font-size: calc(16px * var(--font-scale)); letter-spacing: -0.015em; gap: 11px; padding-bottom: 6px; }
+/* 品牌标：一个带渐变的应用图标块，比原来那个小圆点更像成品 */
+.brand-dot {
+  width: 26px; height: 26px; border-radius: 8px;
+  background: linear-gradient(140deg, var(--accent), var(--accent2));
+  box-shadow: 0 10px 22px -12px color-mix(in srgb, var(--accent) 90%, transparent);
+  display: grid; place-items: center;
+}
+.brand-dot::after {
+  content: ''; width: 8px; height: 8px; border-radius: 50%;
+  background: rgba(255, 255, 255, 0.92);
+}
+.nav { gap: 3px; margin-top: 22px; }
+.nav-item {
+  padding: 10px 12px; border-radius: 11px; border-left: 0;
+  position: relative;
+  transition: background 0.16s, color 0.16s, transform 0.16s;
+}
+.nav-item .ico { border-radius: 8px; transition: background 0.16s; }
+.nav-item:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.nav-item:hover .ico { background: color-mix(in srgb, var(--text) 7%, transparent); }
+.nav-item.active .ico { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.nav-item:active { transform: scale(0.985); }
+.nav-item.active {
+  background: var(--accent-bg); color: var(--accent);
+}
+/* 选中项左侧那条小竖线：只是一个 3px 的指示条，不是给整块描一圈边 */
+.nav-item.active::before {
+  content: '';
+  position: absolute;
+  left: 1px;
+  top: 30%;
+  bottom: 30%;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.side-version { border-radius: 999px; border-color: var(--hairline); }
+.viewer-btn {
+  border-radius: 999px;
+  background: linear-gradient(135deg,
+    color-mix(in srgb, var(--accent) 22%, transparent), var(--accent-bg));
+  transition: filter 0.15s, transform 0.15s, box-shadow 0.15s;
+}
+.viewer-btn:hover {
+  filter: brightness(1.1); transform: translateY(-1px);
+  box-shadow: 0 10px 24px -16px color-mix(in srgb, var(--accent) 85%, transparent);
+}
+.lang-switcher { border-radius: 999px; border-color: var(--hairline); }
+.lang-switcher button { border-radius: 999px; }
+
+/* 主区：更松的留白，标题与卡片换成轻量的分层 */
+.panel-main { padding: 34px 38px; }
+.page-head {
+  margin-bottom: 26px; padding-bottom: 18px;
+  border-bottom: 1px solid var(--hairline);
+}
+.page-head h1 { font-size: calc(26px * var(--font-scale)); letter-spacing: -0.025em; }
+.page-head p { margin-top: 7px; }
+.panel-page.active { animation: pageIn 0.24s cubic-bezier(0.2, 0.9, 0.25, 1); }
+
+.cards { gap: 16px; }
+/* 卡片/分组不再描一圈边：只靠底色和阴影分层，深色主题下不会出现一圈发白的线 */
+.card {
+  padding: 26px 22px;
+  background: var(--surface-grad);
+  border-radius: var(--radius-lg);
+  border-color: transparent;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14), 0 20px 44px -36px rgba(0, 0, 0, 0.6);
+  transition: transform 0.18s, border-color 0.18s, box-shadow 0.18s;
+}
+.card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 24px 52px -36px rgba(0, 0, 0, 0.7);
+}
+.card .num {
+  font-size: calc(34px * var(--font-scale));
+  line-height: 1.15;
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.card .label { letter-spacing: 0.4px; }
+
+.section {
+  padding: 24px;
+  background: var(--surface-grad);
+  border-radius: var(--radius-lg);
+  border-color: transparent;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 22px 50px -40px rgba(0, 0, 0, 0.65);
+  margin-bottom: 18px;
+}
+/* 分组标题压一条细线：标题和内容一眼能分开，长页面更好扫 */
+.section h2 {
+  font-size: calc(12px * var(--font-scale));
+  letter-spacing: 0.06em; color: var(--text3);
+  padding-bottom: 12px; margin-bottom: 16px;
+  border-bottom: 1px solid var(--hairline);
+}
+.section h2::before {
+  content: ''; width: 3px; height: 13px; border-radius: 999px;
+  background: var(--accent); flex: 0 0 auto;
+}
+
+/* 按钮与输入框：统一 10px 圆角，焦点圈跟强调色 */
+.btn {
+  border-radius: 10px; font-weight: 600; letter-spacing: 0.01em;
+  transition: filter 0.16s, transform 0.16s, box-shadow 0.16s, background 0.16s, border-color 0.16s, color 0.16s;
+}
+.btn:focus-visible { outline: none; box-shadow: var(--ring); }
+.btn-primary {
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 76%, #fff));
+  box-shadow: 0 10px 24px -18px color-mix(in srgb, var(--accent) 90%, transparent);
+}
+.btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow: 0 14px 30px -18px color-mix(in srgb, var(--accent) 90%, transparent);
+}
+.btn-outline:hover:not(:disabled) { background: var(--accent-bg); }
+select, input[type=text], input[type=password], textarea {
+  border-radius: 10px; border-color: transparent;
+  background: color-mix(in srgb, var(--bg3) 86%, transparent);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+select:hover, input[type=text]:hover, input[type=password]:hover { background: color-mix(in srgb, var(--bg3) 100%, transparent); }
+select:focus, input:focus, textarea:focus { box-shadow: var(--ring); }
+
+/* 各类小容器：和卡片同一套圆角/描边语言 */
+.log-box, .conv-list-box, .cookie-import-area, .lan-status, .lan-device,
+.pub-manual, .pub-auth-box, .sched-card, .sched-picks,
+.chip, .status, .lan-device-tag, .env-tag { border-color: transparent; }
+.log-box, .conv-list-box, .cookie-import-area, .lan-status, .lan-device,
+.pub-manual, .pub-auth-box, .sched-card { border-radius: 12px; }
+.sched-card, .pub-manual, .pub-auth-box, .lan-status {
+  background: color-mix(in srgb, var(--bg) 62%, transparent);
+}
+.status { border-radius: 999px; font-weight: 650; }
+.file-picker { border-radius: 12px; border-color: transparent; }
+.file-picker:hover { background: var(--accent-bg); }
+.switch .slider { border-color: var(--hairline); }
+.toggle { border-radius: 11px; border-color: var(--hairline); }
+.chip { border-radius: 999px; }
+.ov-bar-track, .pack-track, .pub-bar { background: color-mix(in srgb, var(--text) 9%, transparent); }
+.ov-bar-fill { background: linear-gradient(90deg, var(--accent), var(--accent2)); }
+.kv-row { padding: 10px 0; }
+
+/* 弹窗：更深的浮层阴影 + 柔和模糊背景 */
+.confirm-modal, .ap-modal {
+  background: color-mix(in srgb, #05060a 58%, transparent);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+.confirm-dialog, .ap-modal-dialog {
+  border-radius: 18px; border-color: transparent;
+  box-shadow: 0 32px 84px -34px rgba(0, 0, 0, 0.72);
+  background: var(--surface-grad);
+}
+.ap-modal-close, .alert-card-close { border-radius: 8px; }
+
+/* 设置页：分组卡片与外观字段 */
+.ap-group {
+  border-radius: 14px; border-color: transparent;
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+}
+.ap-group > summary {
+  padding: 11px 14px;
+  background: color-mix(in srgb, var(--bg3) 76%, transparent);
+  transition: color 0.15s, background 0.15s;
+}
+.ap-fields { gap: 8px; padding: 12px 14px 14px; }
+.ap-group > summary { background: color-mix(in srgb, var(--bg3) 62%, transparent); border-radius: 14px 14px 0 0; }
+.ap-field input[type=number], .ap-pick-btn { border-radius: 8px; border-color: transparent; }
+.ap-pick-btn { border-radius: 999px; }
+.ap-pick-item { border-radius: 10px; }
+.ap-pick-item:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.ab-block, .ab-token, .ab-autocheck, .env-row, .ab-rel {
+  border-radius: 14px; border-color: transparent;
+  background: color-mix(in srgb, var(--bg) 58%, transparent);
+}
+.ab-rel-head { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+
+/* 滚动条：细一点、跟主题走 */
+*::-webkit-scrollbar { width: 9px; height: 9px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text) 16%, transparent);
+  border-radius: 999px; border: 2px solid transparent; background-clip: content-box;
+}
+*::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--text) 28%, transparent); background-clip: content-box; }
+
+/* 窄屏顶栏跟着一起圆润：横向条里的控件都收成胶囊 */
+@media (max-width: 820px) {
+  .sidebar { border-bottom: 1px solid var(--hairline); }
+  /* 内边距保持原样：加宽会把导航挤成两行 */
+  .nav-item { border-radius: 999px; }
+  .nav-item.active::before { display: none; }
+  .panel-main { padding: 22px 16px; }
+}
+/* 窄屏时品牌文字本来就藏起来了，只剩一个小圆点会显得突兀，整块一起收掉 */
+@media (max-width: 520px) {
+  .brand { display: none; }
+}
+
+/* ── 不在元素周围留彩色描边 ──
+   选中 / 悬停 / 聚焦一律只用底色和文字色表达，不再给控件套一圈强调色。 */
+.card:hover,
+.btn-outline:hover:not(:disabled),
+.file-picker:hover,
+.side-version:hover,
+.ab-link.subtle:hover,
+.alert-card-btn:hover,
+.ap-pick-btn:hover,
+.sched-value-btn:hover,
+.sched-value-btn-plain.active,
+.ap-pick-item.active,
+.switch input:checked + .slider,
+.viewer-btn { border-color: transparent; }
+
+select:focus, input:focus, input:focus-visible, textarea:focus,
+.cookie-import-area textarea:focus,
+.ab-token-row input:focus,
+.ab-autocheck-row select:hover,
+.ab-autocheck-row select:focus,
+.file-picker-input:focus-visible + .file-picker {
+  border-color: transparent;
+  /* 浏览器自带的那圈聚焦轮廓也去掉，只留一层很淡的中性提示 */
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--text) 12%, transparent);
+}
+
+/* 主题小圆点：选中的那颗不再套一圈强调色，改成没选中的淡下去 */
+.theme-dot { opacity: 0.5; transition: opacity 0.15s, transform 0.15s; }
+/* 浅色那颗小圆点本身接近白色，描一条中性细边才看得出边界（不是选中圈） */
+.theme-dot[data-t="light"] { border-color: color-mix(in srgb, var(--text) 26%, transparent); }
+.theme-dot:hover { opacity: 0.85; }
+.theme-dot.active {
+  opacity: 1; transform: scale(1.12);
+  box-shadow: none; animation: none;
+}
+@media (max-width: 520px) {
+  .card { border-radius: 14px; }
+  .section { border-radius: 14px; }
+  /* 窄屏三列并排：数字缩小、留白收窄，否则「157,191」会把第三张卡顶出屏幕 */
+  .cards { gap: 8px; }
+  .card { padding: 18px 8px; min-width: 0; }
+  .card .num { font-size: calc(24px * var(--font-scale)); }
+  .card .label { letter-spacing: 0; }
+}
+
+/* ── 毛玻璃层：整块界面升级成磨砂玻璃 ──
+   先在页面最底下垫一层固定的彩色光斑；卡片、侧栏、弹窗再做成半透明，
+   用 backdrop-filter 把光斑虚化掉，玻璃后面才有颜色和层次。
+   取色全部走主题变量，四套内置主题和「自定义」都会自动跟着变；只改观感，不动布局。 */
+body {
+  --glass-filter: blur(18px) saturate(1.32);
+  --glass-filter-strong: blur(26px) saturate(1.45);
+  --glass-rim: color-mix(in srgb, var(--text) 10%, transparent);
+  --glass-rim-strong: color-mix(in srgb, var(--text) 17%, transparent);
+}
+
+/* 光斑层压在 z-index 0：内容整体抬到 1 层，否则会被光斑盖上一层雾 */
+body::before {
+  content: '';
+  position: fixed; inset: -12vmax; z-index: 0; pointer-events: none;
+  background:
+    radial-gradient(44vmax 34vmax at 2% -8%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 70%),
+    radial-gradient(38vmax 30vmax at 99% 2%, color-mix(in srgb, var(--accent2) 12%, transparent), transparent 72%),
+    radial-gradient(46vmax 36vmax at 88% 106%, color-mix(in srgb, var(--green) 10%, transparent), transparent 74%),
+    radial-gradient(30vmax 26vmax at 8% 104%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 72%),
+    radial-gradient(circle, color-mix(in srgb, var(--text) 4%, transparent) 0.9px, transparent 1.3px),
+    radial-gradient(120vmax 90vmax at 50% 38%, transparent 42%, color-mix(in srgb, var(--bg) 72%, transparent) 100%);
+  background-size: auto, auto, auto, auto, 34px 34px, auto;
+  opacity: 0.5;
+  animation: glassAurora 26s ease-in-out infinite alternate;
+}
+@keyframes glassAurora {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to   { transform: translate3d(0, -2.5%, 0) scale(1.07); }
+}
+.panel-shell { position: relative; z-index: 1; }
+
+/* 侧栏：全站最厚的一层玻璃 */
+.sidebar {
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--bg2) 60%, transparent),
+    color-mix(in srgb, var(--bg2) 42%, transparent));
+  -webkit-backdrop-filter: blur(24px) saturate(1.45);
+  backdrop-filter: blur(24px) saturate(1.45);
+  border-right: 1px solid color-mix(in srgb, var(--text) 9%, transparent);
+}
+
+/* 卡片与分组：磨砂半透明，顶边留一道高光当厚度，阴影还是原来那套分层 */
+.card, .section {
+  background:
+    linear-gradient(133deg, color-mix(in srgb, #ffffff 7%, transparent) 0%, transparent 38%),
+    linear-gradient(157deg,
+      color-mix(in srgb, var(--bg2) 70%, transparent) 0%,
+      color-mix(in srgb, var(--bg2) 46%, transparent) 58%,
+      color-mix(in srgb, var(--bg2) 60%, transparent) 100%);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+  border-color: transparent;
+}
+.card {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14),
+              0 22px 48px -38px rgba(0, 0, 0, 0.6),
+              inset 0 1px 0 var(--glass-rim);
+}
+.section {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12),
+              0 24px 54px -42px rgba(0, 0, 0, 0.62),
+              inset 0 1px 0 var(--glass-rim);
+}
+.card:hover {
+  box-shadow: 0 24px 56px -38px rgba(0, 0, 0, 0.7),
+              inset 0 1px 0 var(--glass-rim-strong);
+}
+
+/* 卡片里的小容器再薄一层：半透明，透出卡片自己的磨砂底 */
+.log-box, .conv-list-box, .cookie-import-area, .lan-status, .lan-device,
+.pub-manual, .pub-auth-box, .sched-card, .sched-picks, .ap-group,
+.ab-block, .ab-token, .ab-autocheck, .env-row, .ab-rel, .file-picker {
+  background: color-mix(in srgb, var(--bg) 40%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+/* 输入控件：底色半透明就够了，不再加 blur —— 控件多，层层叠加会拖慢滚动 */
+select, input[type=text], input[type=password], textarea {
+  background: color-mix(in srgb, var(--bg3) 58%, transparent);
+}
+
+/* 弹窗：遮罩再模糊一档，对话框本身是一块更浓的玻璃 */
+.confirm-modal, .ap-modal {
+  background: color-mix(in srgb, #05060a 44%, transparent);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+  backdrop-filter: blur(12px) saturate(1.2);
+}
+.confirm-dialog, .ap-modal-dialog {
+  background: linear-gradient(158deg,
+    color-mix(in srgb, var(--bg2) 88%, transparent),
+    color-mix(in srgb, var(--bg2) 68%, transparent));
+  -webkit-backdrop-filter: var(--glass-filter-strong);
+  backdrop-filter: var(--glass-filter-strong);
+  border: 1px solid color-mix(in srgb, var(--text) 13%, transparent);
+  box-shadow: 0 40px 96px -46px rgba(0, 0, 0, 0.8),
+              inset 0 1px 0 var(--glass-rim);
+}
+
+/* 右下角常驻通知：跟侧栏同一档模糊，和卡片看起来是一套材料 */
+.alert-card {
+  -webkit-backdrop-filter: blur(16px) saturate(1.25);
+  backdrop-filter: blur(16px) saturate(1.25);
+}
+
+/* 旧浏览器不认 backdrop-filter 时退回原来的实色，免得整页糊成一片 */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .card, .section { background: var(--surface-grad); }
+  .sidebar { background: var(--bg2); }
+  .confirm-dialog, .ap-modal-dialog { background: var(--bg2); }
+  .log-box, .conv-list-box, .cookie-import-area, .lan-status, .lan-device,
+  .pub-manual, .pub-auth-box, .sched-card, .sched-picks, .ap-group,
+  .ab-block, .ab-token, .ab-autocheck, .env-row, .ab-rel, .file-picker {
+    background: var(--bg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body::before { animation: none; }
+}
+
 </style>
 </head>
 <body data-theme="dark">
-<div id="loginOverlay" style="display:none;position:fixed;inset:0;z-index:9999;background:var(--bg);align-items:center;justify-content:center;">
+<div id="loginOverlay" style="display:none;position:fixed;inset:0;z-index:9999;background:color-mix(in srgb, var(--bg) 42%, transparent);-webkit-backdrop-filter:blur(30px) saturate(1.4);backdrop-filter:blur(30px) saturate(1.4);align-items:center;justify-content:center;">
   <!-- 这一层默认藏起来（display:none），要密码时由面板里的 JS 打开成 flex。
        千万别在这里再写一次 display:flex：那会覆盖前面的 none，页面一旦有脚本错误
        就会一直挂着一个「请输入密码」的框，而管理员根本没设过密码。 -->
-  <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:32px;width:320px;box-shadow:var(--shadow);text-align:center;">
+  <div style="background:linear-gradient(158deg, color-mix(in srgb, var(--surface) 90%, transparent), color-mix(in srgb, var(--surface) 72%, transparent));-webkit-backdrop-filter:blur(22px) saturate(1.4);backdrop-filter:blur(22px) saturate(1.4);border:1px solid color-mix(in srgb, var(--text) 13%, transparent);border-radius:16px;padding:32px;width:320px;box-shadow:0 40px 90px -44px rgba(0,0,0,0.75), inset 0 1px 0 color-mix(in srgb, var(--text) 14%, transparent);text-align:center;">
     <h2 style="margin:0 0 8px;color:var(--text);" data-i18n="panelTitle">控制面板</h2>
     <p style="margin:0 0 20px;color:var(--text2);font-size:14px;" data-i18n="enterPasswordPrompt">请输入密码</p>
     <input id="panelPwInput" type="password" data-i18n-placeholder="password" placeholder="密码" onkeydown="if(event.key==='Enter')panelLogin()"
-      style="width:100%;box-sizing:border-box;padding:10px 14px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);font-size:15px;margin-bottom:12px;outline:none;">
+      style="width:100%;box-sizing:border-box;padding:10px 14px;border:1px solid color-mix(in srgb, var(--text) 12%, transparent);border-radius:10px;background:color-mix(in srgb, var(--bg3) 58%, transparent);color:var(--text);font-size:15px;margin-bottom:12px;outline:none;">
     <button onclick="panelLogin()" style="width:100%;padding:10px;border:none;border-radius:8px;background:var(--accent);color:#fff;font-size:15px;cursor:pointer;" data-i18n="loginBtn">登录</button>
     <div id="panelLoginErr" style="margin-top:10px;color:var(--red);font-size:13px;"></div>
   </div>
@@ -8199,11 +8606,8 @@ const AP_TEXT = {
   'viewer.layout.letterSpacing': ['文字字间距', 'Letter spacing'],
   'viewer.layout.emojiScale': ['文字表情大小（倍数）', 'Inline text emoji size (×)'],
   'viewer.layout.listFontSize': ['会话列表字号', 'Conversation list size'],
-  'viewer.layout.lineHeight': ['行高（倍数）', 'Line height (×)'],
   'viewer.layout.bubbleRadius': ['气泡圆角', 'Bubble radius'],
-  'viewer.layout.avatarSize': ['头像大小', 'Avatar size'],
   'viewer.layout.messageGap': ['消息间距', 'Message spacing'],
-  'viewer.layout.sidebarWidth': ['会话列表宽度', 'Sidebar width'],
   'viewer.layout.emojiMaxSize': ['表情包最大边长', 'Max emoji size'],
   'viewer.layout.emojiOffsetX': ['文字表情左右偏移', 'Inline emoji horizontal offset'],
   'viewer.layout.emojiOffsetY': ['文字表情上下偏移', 'Inline emoji vertical offset'],
@@ -8229,9 +8633,8 @@ const AP_PANEL_LAYOUT = {
   sidebarWidth: [160, 360, 1], fontScale: [0.8, 1.5, 0.05],
 };
 const AP_VIEWER_LAYOUT = {
-  messageFontSize: [10, 24, 1], emojiScale: [0.5, 2.5, 0.05], listFontSize: [10, 18, 1], lineHeight: [1.2, 2, 0.05], bubbleRadius: [0, 32, 1],
-  avatarSize: [20, 64, 1], messageGap: [0, 24, 1],
-  sidebarWidth: [200, 420, 1],
+  messageFontSize: [10, 24, 1], emojiScale: [0.5, 2.5, 0.05], listFontSize: [10, 18, 1], bubbleRadius: [0, 32, 1],
+  messageGap: [0, 24, 1],
   letterSpacing: [-1, 8, 0.5],
   emojiMaxSize: [40, 320, 10], emojiOffsetX: [-1, 1, 0.05], emojiOffsetY: [-1, 1, 0.05],
   imageMaxSize: [120, 600, 10], videoMaxSize: [120, 600, 10],
@@ -8244,7 +8647,7 @@ const AP_VIEWER_LAYOUT = {
 
 // 数字字段后面那行"最小值–最大值 单位"里的单位
 const AP_RANGE_UNIT = {
-  lineHeight: '×', emojiScale: '×', fontScale: '×',
+  emojiScale: '×', fontScale: '×',
   emojiOffsetX: 'em', emojiOffsetY: 'em',
 };
 

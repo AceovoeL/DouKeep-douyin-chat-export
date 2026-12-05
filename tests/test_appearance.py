@@ -58,20 +58,19 @@ def test_invalid_colors_fall_back_and_are_reported():
 def test_numbers_are_clamped_to_safe_range():
     normalized = appearance.normalize_appearance({
         "panel": {"layout": {"sidebarWidth": 9999, "fontScale": 0.1, "radius": -5}},
-        "viewer": {"layout": {"messageFontSize": 99, "lineHeight": 0}},
+        "viewer": {"layout": {"messageFontSize": 99}},
     })
     assert normalized["panel"]["layout"]["sidebarWidth"] == 360
     assert normalized["panel"]["layout"]["fontScale"] == 0.8
     assert normalized["panel"]["layout"]["radius"] == 0
     assert normalized["viewer"]["layout"]["messageFontSize"] == 24
-    assert normalized["viewer"]["layout"]["lineHeight"] == 1.2
 
 
 def test_garbage_numbers_fall_back_to_default():
     normalized = appearance.normalize_appearance({
-        "viewer": {"layout": {"avatarSize": "big", "messageGap": None}},
+        "viewer": {"layout": {"bubbleRadius": "round", "messageGap": None}},
     })
-    assert normalized["viewer"]["layout"]["avatarSize"] == 36
+    assert normalized["viewer"]["layout"]["bubbleRadius"] == 14
     assert normalized["viewer"]["layout"]["messageGap"] == 3
 
 
@@ -197,6 +196,8 @@ def test_only_the_important_options_are_exposed():
     assert "cards" not in defaults["viewer"]
     # 气泡字间距与文字式表情偏移是查看器布局里的独立项
     assert {"letterSpacing", "emojiOffsetX", "emojiOffsetY"} <= set(defaults["viewer"]["layout"])
+    # 行高 / 头像大小 / 会话列表宽度已删掉，改由样式表写死
+    assert {"lineHeight", "avatarSize", "sidebarWidth"}.isdisjoint(defaults["viewer"]["layout"])
 
 
 def test_removed_options_are_dropped_from_old_configs():
@@ -204,7 +205,8 @@ def test_removed_options_are_dropped_from_old_configs():
     normalized = appearance.normalize_appearance({
         "fonts": {"ui": "yahei", "mono": "mono"},
         "panel": {"colors": {"surface": "#123456", "accent": "#abcdef"}, "layout": {"sectionGap": 30}},
-        "viewer": {"colors": {"accentHover": "#111111"}, "layout": {"groupGap": 20}, "cards": {"shareCardWidth": 300}},
+        "viewer": {"colors": {"accentHover": "#111111"},
+                   "layout": {"groupGap": 20, "lineHeight": 1.9, "avatarSize": 48}, "cards": {"shareCardWidth": 300}},
     })
     assert normalized["fonts"] == {"ui": "yahei", "viewer": "system"}
     assert normalized["panel"]["colors"]["accent"] == "#abcdef"
@@ -212,6 +214,8 @@ def test_removed_options_are_dropped_from_old_configs():
     assert "sectionGap" not in normalized["panel"]["layout"]
     assert "accentHover" not in normalized["viewer"]["colors"]
     assert "groupGap" not in normalized["viewer"]["layout"]
+    assert "lineHeight" not in normalized["viewer"]["layout"]
+    assert "avatarSize" not in normalized["viewer"]["layout"]
     assert "cards" not in normalized["viewer"]
 
 
@@ -284,6 +288,42 @@ def test_saving_appearance_keeps_other_config(config_path):
     assert saved["notify_serverchan_key"] == "SCT123"
     assert saved["schedule"] == "0 6 * * *"
     assert saved["appearance"]["panel"]["theme"] == "light"
+
+
+def test_removed_viewer_layout_resets_once(config_path):
+    """删掉的三个查看器设置：升级后第一次启动写回默认，且只做这一次。"""
+    panel_config.save_config({
+        "appearance": {"viewer": {"layout": {
+            "lineHeight": 1.9, "avatarSize": 48, "sidebarWidth": 380,
+            "messageFontSize": 16,
+        }}},
+    })
+
+    cfg = panel_config.load_config()
+    assert appearance.reset_removed_viewer_layout(cfg) is True
+    panel_config.save_config(cfg)
+
+    saved = panel_config.load_config()
+    layout = saved["appearance"]["viewer"]["layout"]
+    assert layout["lineHeight"] == appearance.REMOVED_VIEWER_LAYOUT["lineHeight"]
+    assert layout["avatarSize"] == appearance.REMOVED_VIEWER_LAYOUT["avatarSize"]
+    assert layout["sidebarWidth"] == appearance.REMOVED_VIEWER_LAYOUT["sidebarWidth"]
+    # 其它设置原样保留
+    assert layout["messageFontSize"] == 16
+    assert saved[appearance.REMOVED_VIEWER_LAYOUT_RESET_KEY] is True
+
+    # 第二次启动不再复位：后来写回去的值保持不变
+    saved["appearance"]["viewer"]["layout"]["lineHeight"] = 1.9
+    assert appearance.reset_removed_viewer_layout(saved) is False
+    assert saved["appearance"]["viewer"]["layout"]["lineHeight"] == 1.9
+
+
+def test_removed_viewer_layout_reset_survives_missing_config():
+    """没写过外观设置的人（全新安装）也只会被打上一个标记，不会报错。"""
+    cfg: dict = {}
+    assert appearance.reset_removed_viewer_layout(cfg) is True
+    assert cfg[appearance.REMOVED_VIEWER_LAYOUT_RESET_KEY] is True
+    assert "appearance" not in cfg
 
 
 def test_appearance_endpoint_is_public_but_writes_are_not(config_path, monkeypatch):

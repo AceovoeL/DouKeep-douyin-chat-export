@@ -35,9 +35,7 @@ const SIZE_VARS = {
   messageFontSize: '--msg-font-size',
   listFontSize: '--conv-name-size',
   bubbleRadius: '--bubble-radius',
-  avatarSize: '--msg-avatar-size',
   messageGap: '--msg-gap',
-  sidebarWidth: '--sidebar-width',
   emojiMaxSize: '--emoji-max-size',
   imageMaxSize: '--media-max-size',
   videoMaxSize: '--video-max-size',
@@ -45,11 +43,6 @@ const SIZE_VARS = {
   shareVideoCardWidth: '--share-video-card-width',
   shareCommentCardWidth: '--share-comment-card-width',
   letterSpacing: '--msg-letter-spacing',
-}
-
-// 无单位数值
-const UNITLESS_VARS = {
-  lineHeight: '--msg-line-height',
 }
 
 // 相对字号的无单位倍数（写进 CSS 时带 em，1 就是"跟所在位置的文字一样大"）
@@ -64,7 +57,6 @@ const ALL_VARS = [
   ...Object.values(COLOR_VARS),
   '--bg-message-self',
   ...Object.values(SIZE_VARS),
-  ...Object.values(UNITLESS_VARS),
   ...Object.values(EM_VARS),
   '--font-viewer',
 ]
@@ -83,10 +75,6 @@ export function toCssVars(payload, options = {}) {
   for (const [key, name] of Object.entries(SIZE_VARS)) {
     const value = layout[key]
     if (typeof value === 'number') vars[name] = `${value}px`
-  }
-  for (const [key, name] of Object.entries(UNITLESS_VARS)) {
-    const value = layout[key]
-    if (typeof value === 'number') vars[name] = String(value)
   }
   for (const [key, name] of Object.entries(EM_VARS)) {
     const value = layout[key]

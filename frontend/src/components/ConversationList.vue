@@ -198,40 +198,53 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: var(--bg-secondary);
-  border-right: 1px solid var(--border-color);
+  /* 半透明磨砂：背后那层淡淡的主题色会透出来，跟工具栏是一套材料 */
+  background:
+    linear-gradient(133deg, color-mix(in srgb, #ffffff 10%, transparent) 0%, transparent 40%),
+    linear-gradient(180deg,
+      color-mix(in srgb, var(--bg-secondary) 58%, var(--accent) 4%),
+      color-mix(in srgb, var(--bg-secondary) 38%, transparent));
+  -webkit-backdrop-filter: blur(20px) saturate(1.3);
+  backdrop-filter: blur(20px) saturate(1.3);
+  border-right: 1px solid color-mix(in srgb, var(--text-primary) 9%, transparent);
 }
 
 .conv-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px;
-  border-bottom: 1px solid var(--border-color);
+  padding: 18px 14px 14px;
+  border-bottom: 1px solid var(--border-soft);
 }
 .conv-header h2 {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
+  letter-spacing: 0.01em;
 }
-.panel-link { margin-right: auto; margin-left: 10px; padding: 4px 7px; border: 1px solid var(--border-color); border-radius: 4px; font-size: 12px; text-decoration: none; color: var(--text-secondary); }
-.panel-link:hover { color: var(--accent); border-color: var(--accent); }
+.panel-link { margin-right: auto; margin-left: 10px; padding: 4px 10px; border: 1px solid var(--border-soft); border-radius: 999px; font-size: 11.5px; text-decoration: none; color: var(--text-secondary); transition: color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out); }
+.panel-link:hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 
 
 .conv-search {
-  padding: 8px 12px;
+  padding: 10px 12px;
 }
 .conv-search input {
   width: 100%;
-  padding: 8px 12px;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  background: var(--bg-primary);
+  padding: 9px 14px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-primary) 70%, transparent);
   color: var(--text-primary);
   font-size: 13px;
   outline: none;
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+.conv-search input::placeholder {
+  color: var(--text-muted);
 }
 .conv-search input:focus {
-  border-color: var(--accent);
+  background: var(--bg-primary);
+  box-shadow: var(--focus-ring);
 }
 
 .conv-items {
@@ -241,30 +254,43 @@ onMounted(() => {
 }
 
 .conv-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 11px;
-  padding: 11px 14px;
+  margin: 2px 8px;
+  padding: 10px 11px;
+  border-radius: 12px;
   cursor: pointer;
-  border-left: 3px solid transparent;
-  transition: background 0.15s, border-color 0.15s, transform 0.15s var(--ease-out);
+  transition: background 0.15s var(--ease-out), box-shadow 0.15s var(--ease-out), transform 0.15s var(--ease-out);
 }
 .conv-item:hover {
-  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 .conv-item:active {
   transform: scale(0.994);
 }
 .conv-item.active {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.conv-item.active::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 32%;
+  bottom: 32%;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--accent);
 }
 
 .conv-avatar {
   width: 42px;
   height: 42px;
   border-radius: 50%;
-  background: var(--bg-tertiary);
+  background: linear-gradient(150deg,
+    color-mix(in srgb, var(--accent) 18%, var(--bg-tertiary)),
+    var(--bg-tertiary));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -276,7 +302,7 @@ onMounted(() => {
   transition: box-shadow var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 .conv-item.active .conv-avatar {
-  box-shadow: 0 0 0 2px var(--accent);
+  box-shadow: 0 0 0 2px var(--bg-secondary), 0 0 0 4px var(--accent);
 }
 .conv-avatar img {
   width: 100%;
@@ -312,9 +338,10 @@ onMounted(() => {
   text-overflow: ellipsis;
 }
 .conv-meta {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
-  margin-top: 2px;
+  margin-top: 3px;
+  font-variant-numeric: tabular-nums;
 }
 
 .conv-delete {
@@ -338,7 +365,7 @@ onMounted(() => {
   opacity: 1;
 }
 .conv-delete:hover {
-  background: #e53935;
+  background: color-mix(in srgb, #ff5c6c 88%, transparent);
   color: #fff;
   transform: scale(1.12);
 }
@@ -402,7 +429,9 @@ onMounted(() => {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.55);
+  background: color-mix(in srgb, #05060a 62%, transparent);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -411,11 +440,11 @@ onMounted(() => {
 
 .modal-box {
   background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 12px;
+  border: 1px solid transparent;
+  border-radius: 16px;
   min-width: 320px;
   max-width: 90vw;
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.65);
   overflow: hidden;
 }
 

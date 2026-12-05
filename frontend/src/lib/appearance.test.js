@@ -21,7 +21,7 @@ function payload(overrides = {}) {
           accent: '#00ff00',
         },
         layout: {
-          messageFontSize: 16, lineHeight: 1.8, avatarSize: 40,
+          messageFontSize: 16,
           emojiMaxSize: 120, imageMaxSize: 300, videoMaxSize: 420, easterCardWidth: 260,
           shareVideoCardWidth: 200, shareCommentCardWidth: 260,
           emojiScale: 1.2,
@@ -38,8 +38,10 @@ describe('toCssVars', () => {
     const { theme, vars } = toCssVars(payload())
     expect(theme).toBe('dark')
     expect(vars['--msg-font-size']).toBe('16px')
-    expect(vars['--msg-line-height']).toBe('1.8')
-    expect(vars['--msg-avatar-size']).toBe('40px')
+    // 行高 / 头像大小 / 会话列表宽度已从设置里删掉，改用样式表里的固定值
+    expect(vars['--msg-line-height']).toBeUndefined()
+    expect(vars['--msg-avatar-size']).toBeUndefined()
+    expect(vars['--sidebar-width']).toBeUndefined()
     expect(vars['--media-max-size']).toBe('300px')
     // 文字式表情大小是相对字号的倍数（em）
     expect(vars['--emoji-size']).toBe('1.2em')

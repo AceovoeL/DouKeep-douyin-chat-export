@@ -27,8 +27,8 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
   --shadow-pop: 0 16px 44px rgba(0, 0, 0, 0.5);
 
-  /* 外观设置可调的尺寸/间距：默认值与这些写死的原值一致，
-     设置保存后由 appearance.js 覆盖在 <html> 的内联样式上。 */
+  /* 尺寸/间距：能调的项保存后由 appearance.js 覆盖在 <html> 的内联样式上；
+     行高、头像大小、会话列表宽度已经不在设置里，就用下面这几个固定值。 */
   --msg-font-size: 14px;
   --msg-sender-size: 12px;
   --msg-time-size: 11px;
@@ -83,6 +83,11 @@
   --dur-fast: 0.16s;
   --dur-base: 0.22s;
   --ease-out: cubic-bezier(0.2, 0.9, 0.25, 1);
+
+  /* 现代外观的通用层次：柔和描边、悬浮底色、焦点圈 */
+  --border-soft: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  --surface-soft: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--text-primary) 16%, transparent);
 }
 
 /* 皮肤：微信绿 */
@@ -171,7 +176,19 @@
    （老浏览器不认 dvh，上面的 100vh 会留着当兜底。） */
 body {
   font-family: var(--font-viewer);
-  background: var(--bg-primary);
+  /* 玻璃背后的底光：顶部一条横向的淡色渐层 + 左上角一团主题色。
+     压得很淡，但整屏都能感觉到，磨砂面才不会白得像张纸。 */
+  background:
+    linear-gradient(180deg,
+      color-mix(in srgb, var(--accent) 12%, transparent) 0%,
+      color-mix(in srgb, var(--accent) 4%, transparent) 38%,
+      transparent 62%),
+    radial-gradient(46vmax 38vmax at 0% -6%,
+      color-mix(in srgb, var(--accent) 40%, transparent), transparent 72%),
+    radial-gradient(38vmax 30vmax at 100% 0%,
+      color-mix(in srgb, var(--accent) 16%, transparent), transparent 74%),
+    var(--bg-primary);
+  background-attachment: fixed;
   color: var(--text-primary);
   height: 100vh;
   height: 100dvh;
@@ -192,17 +209,29 @@ html {
 #app {
   height: 100vh;
   height: 100dvh;
+  position: relative;
+  z-index: 1;
 }
 
-/* 主题切换：只在这段时间内给整页挂上颜色过渡，避免常驻 transition 拖慢渲染 */
-html.theme-anim,
-html.theme-anim *,
-html.theme-anim *::before,
-html.theme-anim *::after {
-  transition: background-color var(--dur-base) var(--ease-out),
-              border-color var(--dur-base) var(--ease-out),
-              color var(--dur-base) var(--ease-out),
-              box-shadow var(--dur-base) var(--ease-out) !important;
+/* 选中文字用主题色淡淡铺一层；键盘操作时才出现的焦点圈跟着强调色走 */
+::selection {
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--text-primary);
+}
+:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 65%, transparent);
+  outline-offset: 2px;
+}
+
+/* 主题切换：整页做一次快照交叉淡化。
+   以前是 html.theme-anim * 给每个元素挂 4 条过渡，长会话里上万个节点同时重算样式、
+   重绘文字和阴影，切一次掉一次帧。View Transitions 只把切换前后各截一张快照，在
+   合成层里叠化，和页面有多少元素无关。
+   （聊天区、会话列表的底色是渐变，background-color 过渡对渐变不起作用，所以走快照。） */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 180ms;
+  animation-timing-function: var(--ease-out);
 }
 
 /* 通用加载指示器：需要跟随文字颜色的地方直接复用它 */
