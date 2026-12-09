@@ -1,9 +1,11 @@
 """「发现新版本时自动更新」：开关、安全阀、以及出错时怎么让人知道。
 
-不打网络、不动真的代码：检测结果、git 状态、任务是否在跑、更新脚本都在用例里打桩，
-只验证这个功能自己的逻辑 —— 默认关；开着时先过安全阀（有任务在跑 / 本地有改动 /
-读不到 git 记录 / 更新源不对 / 已经有一次更新在跑都要跳过）；放行时走的是和面板按钮
-完全相同的更新路径（含自动重启）；出问题时面板和通知都要说清楚、日志位置也要给。
+不打网络、不动真的代码：检测结果、任务是否在跑、更新脚本都在用例里打桩，只验证这个
+功能自己的逻辑 —— 默认关；开着时先过安全阀（有任务在跑 / 更新源不对 / 已经有一次更新
+在跑都要跳过）；放行时走的是和面板按钮完全相同的更新路径（含自动重启）；出问题时面板
+和通知都要说清楚、日志位置也要给。
+
+更新只有「下载代码包覆盖」一条路，所以这里没有「本地有没有改动」那一类判断。
 """
 import asyncio
 import json
@@ -17,15 +19,6 @@ from common import paths, version
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PANEL_HTML = os.path.join(ROOT, "backend", "panel", "static", "panel.html")
-
-#: 真的「问 git 本地有没有改动」那个函数。夹具默认把它换成「干净」，方便验证别的
-#: 逻辑；专门测它自己的用例再换回来（见 _real_worktree_check）。
-REAL_WORKTREE_CHECK = cp._worktree_dirty_paths
-
-
-def _real_worktree_check(monkeypatch):
-    """把这几个用例里的工作区检查换回真实实现。"""
-    monkeypatch.setattr(cp, "_worktree_dirty_paths", REAL_WORKTREE_CHECK)
 
 
 # ── 夹具 ──────────────────────────────────────────────────────────────────
@@ -45,7 +38,6 @@ def clean_state(monkeypatch):
     monkeypatch.setattr(cp, "_job_is_running", lambda job: False)
     monkeypatch.setattr(cp, "_export_state", {**cp._export_state, "status": "idle"})
     monkeypatch.setattr(cp, "_remote_repository", lambda: version.REPOSITORY_URL)
-    monkeypatch.setattr(cp, "_worktree_dirty_paths", lambda: [])
 
 
 def _check_result(**overrides) -> dict:
@@ -75,11 +67,11 @@ def started_updates(monkeypatch) -> list:
     """拦下 _start_update_task：只记下调用参数，不真的安排更新任务。"""
     seen: list[dict] = []
 
-    def fake_start(check, *, allow_dirty, want_restart, notify):
-        seen.append({"to": check["remote_version"], "allow_dirty": allow_dirty,
+    def fake_start(check, *, want_restart, notify):
+        seen.append({"to": check["remote_version"],
                      "want_restart": want_restart, "notify": notify})
         return {"status": "started", "from_version": version.VERSION,
-                "to_version": check["remote_version"], "allow_dirty": allow_dirty,
+                "to_version": check["remote_version"],
                 "auto_restart": want_restart}
 
     monkeypatch.setattr(cp, "_start_update_task", fake_start)
@@ -111,88 +103,10 @@ def test_busy_labels_lists_everything_at_once(monkeypatch):
     assert cp._busy_job_labels() == ["采集", "语音转写补充"]
 
 
-# ── 安全阀 2：本地有未提交的改动 / 读不到 git 记录 ────────────────────────
-
-def test_worktree_check_returns_none_without_git_history(monkeypatch, tmp_path):
-    _real_worktree_check(monkeypatch)
-    """没有 .git 的副本目录：判断不了本地有没有改动 → None（自动更新据此跳过）。"""
-    monkeypatch.setattr(cp._version, "REPO_ROOT", str(tmp_path))
-    assert cp._worktree_dirty_paths() is None
-
-
-def test_worktree_check_returns_none_without_git_command(monkeypatch, tmp_path):
-    _real_worktree_check(monkeypatch)
-    (tmp_path / ".git").mkdir()
-    monkeypatch.setattr(cp._version, "REPO_ROOT", str(tmp_path))
-    monkeypatch.setattr(cp.shutil, "which", lambda name: None)
-    assert cp._worktree_dirty_paths() is None
-
-
-def _fake_git(outputs: dict):
-    class _Result:
-        def __init__(self, stdout, returncode=0):
-            self.stdout, self.stderr, self.returncode = stdout, "", returncode
-
-    def fake(args, **kwargs):
-        key = " ".join(args)
-        value = outputs.get(key)
-        if isinstance(value, int):                      # 用整数表示「这条命令失败了」
-            return _Result("", value)
-        return _Result("" if value is None else value)
-
-    return fake
-
-
-def test_worktree_check_lists_real_changes(monkeypatch, tmp_path):
-    _real_worktree_check(monkeypatch)
-    (tmp_path / ".git").mkdir()
-    monkeypatch.setattr(cp._version, "REPO_ROOT", str(tmp_path))
-    monkeypatch.setattr(cp.shutil, "which", lambda name: "git")
-    monkeypatch.setattr(cp, "_git_run", _fake_git({
-        "diff --ignore-cr-at-eol --name-only": "backend/control_panel.py\nREADME.md\n",
-    }))
-    assert cp._worktree_dirty_paths() == ["README.md", "backend/control_panel.py"]
-
-
-def test_worktree_check_treats_a_failed_git_as_unknown(monkeypatch, tmp_path):
-    _real_worktree_check(monkeypatch)
-    """git 问不出来时报「不知道」，不能当成「干净」——那等于拿用户的改动冒险。"""
-    (tmp_path / ".git").mkdir()
-    monkeypatch.setattr(cp._version, "REPO_ROOT", str(tmp_path))
-    monkeypatch.setattr(cp.shutil, "which", lambda name: "git")
-    monkeypatch.setattr(cp, "_git_run", _fake_git({
-        "diff --ignore-cr-at-eol --name-only": 128,
-    }))
-    assert cp._worktree_dirty_paths() is None
-
-
-def test_worktree_check_is_clean_when_nothing_changed(monkeypatch, tmp_path):
-    _real_worktree_check(monkeypatch)
-    (tmp_path / ".git").mkdir()
-    monkeypatch.setattr(cp._version, "REPO_ROOT", str(tmp_path))
-    monkeypatch.setattr(cp.shutil, "which", lambda name: "git")
-    monkeypatch.setattr(cp, "_git_run", _fake_git({}))
-    assert cp._worktree_dirty_paths() == []
-
-
 # ── 闸门汇总：什么情况放行、什么情况跳过 ──────────────────────────────────
 
 def test_gate_passes_when_everything_is_calm():
-    assert asyncio.run(cp._auto_update_gate()) == {"blocked": None, "dirty_checked": True}
-
-
-def test_gate_does_not_block_without_git_history(monkeypatch):
-    """没有 git 记录的电脑（只用来跑、没装 git）**不拦**：照样要能自动更新。
-
-    只是要把「这次是下载代码包覆盖、本地改动不会保留」讲清楚，所以 dirty_checked
-    记成 False，交给调用方在通知里提示。
-    """
-    monkeypatch.setattr(cp, "_worktree_dirty_paths", lambda: None)
-
-    gate = asyncio.run(cp._auto_update_gate())
-
-    assert gate["blocked"] is None
-    assert gate["dirty_checked"] is False
+    assert asyncio.run(cp._auto_update_gate()) == {"blocked": None}
 
 
 def test_gate_reports_a_running_update():
@@ -210,13 +124,8 @@ def test_gate_reports_a_foreign_update_source(monkeypatch):
     assert asyncio.run(cp._auto_update_gate())["blocked"] == ("foreign", "")
 
 
-def test_gate_reports_a_dirty_worktree(monkeypatch):
-    monkeypatch.setattr(cp, "_worktree_dirty_paths", lambda: ["README.md", "a.py"])
-    assert asyncio.run(cp._auto_update_gate())["blocked"] == ("dirty", "README.md、a.py")
-
-
 def test_skip_text_explains_every_code():
-    for code in ("updating", "busy", "dirty", "foreign", "whatever"):
+    for code in ("updating", "busy", "foreign", "whatever"):
         assert cp._auto_update_skip_text(code).endswith("。"), code
     assert "采集" in cp._auto_update_skip_text("busy", "采集")
 
@@ -239,39 +148,20 @@ def test_switch_on_starts_the_update(notifications, started_updates):
     auto = asyncio.run(cp._handle_new_version(_check_result()))
 
     assert auto == {"action": "started"}
-    assert started_updates == [{"to": "9.9.9", "allow_dirty": False,
-                                "want_restart": True, "notify": True}]
+    assert started_updates == [{"to": "9.9.9", "want_restart": True, "notify": True}]
     assert "开始自动更新" in notifications[0][0]
     assert "v9.9.9" in notifications[0][1]
-    # 本地改动检查过了（干净）：不需要那句「会直接覆盖」的提醒
-    assert "不会保留" not in notifications[0][1]
-
-
-def test_switch_on_without_git_history_still_updates_but_warns(monkeypatch, notifications,
-                                                              started_updates):
-    """没装 git / 没有 git 记录的电脑：照样自动更新，但通知里要说清「会覆盖」。"""
-    monkeypatch.setattr(cp, "_worktree_dirty_paths", lambda: None)
-
-    auto = asyncio.run(cp._handle_new_version(_check_result()))
-
-    assert auto == {"action": "started"}, "没装 git 的电脑不许被拦下来"
-    assert started_updates and started_updates[0]["notify"] is True
-    desp = notifications[0][1]
-    assert "读不到 git 记录" in desp
-    assert "下载代码包覆盖" in desp
-    assert "不会保留" in desp
+    # 覆盖前会备份被替换的旧文件，通知里要说清楚备份在哪
+    assert "config/update-backups" in notifications[0][1]
 
 
 @pytest.mark.parametrize("code, expected", [
     ("updating", "已经有一次更新在进行中"),
-    ("dirty", "还没提交"),
 ])
 def test_switch_on_but_blocked_only_notifies(monkeypatch, notifications, started_updates,
                                             code, expected):
     if code == "updating":
         cp._update_state["status"] = "running"
-    elif code == "dirty":
-        monkeypatch.setattr(cp, "_worktree_dirty_paths", lambda: ["README.md"])
 
     auto = asyncio.run(cp._handle_new_version(_check_result()))
 
@@ -405,31 +295,6 @@ def test_run_update_keeps_the_manual_path_quiet(monkeypatch, update_log):
 
     assert cp._update_state["status"] == "failed"
     assert reported == []
-
-
-def test_run_update_notifies_when_the_worktree_became_dirty(monkeypatch, update_log):
-    """检查时还干净、装的时候被人改了：停下来并说清楚，不替用户做覆盖的决定。"""
-    reported: list = []
-
-    async def fake_report(message, detail=""):
-        reported.append(message)
-
-    class _Proc:
-        returncode = cp.UPDATE_EXIT_DIRTY
-
-        async def wait(self):
-            return self.returncode
-
-    async def fake_exec(*args, **kwargs):
-        return _Proc()
-
-    monkeypatch.setattr(cp.asyncio, "create_subprocess_exec", fake_exec)
-    monkeypatch.setattr(cp, "_report_auto_update_problem", fake_report)
-
-    asyncio.run(cp._run_update("1.3.1", "1.3.2", restart=None, notify=True))
-
-    assert cp._update_state["status"] == "dirty"
-    assert reported and "未提交" in reported[0]
 
 
 def test_finish_update_reports_when_the_helper_cannot_start(monkeypatch, update_log):
@@ -607,9 +472,9 @@ def test_auto_update_switch_saves_right_away():
 
 
 def test_panel_note_lists_the_safety_valves():
-    """说明文字要把「什么时候只发通知」和「没有 git 记录会覆盖代码」都讲出来。"""
+    """说明文字要把「什么时候只发通知」和「旧文件会先备份」都讲出来。"""
     html = open(PANEL_HTML, encoding="utf-8").read()
     assert "有采集、语音转写、下载任务在运行" in html
-    assert "使用下载代码包覆盖方式更新" in html
+    assert "被替换的旧代码文件会先备份一份" in html
     assert "a scrape / transcription / download job is running" in html
-    assert "downloading and unpacking the code package" in html
+    assert "Replaced code files are backed up first" in html

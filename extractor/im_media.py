@@ -176,6 +176,61 @@ def _has_image_ext(name):
         ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".mp4")
 
 
+#: 各扩展名对应的文件头（魔数）。用来判断「这个文件是不是真的写完了」：
+#: 写盘中途被打断留下的半截文件大小不为 0，只看大小的话会被永远当成「已下载」。
+_MAGIC = {
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".png": (b"\x89PNG",),
+    ".gif": (b"GIF8",),
+    ".webp": (b"RIFF",),
+    ".bmp": (b"BM",),
+    ".heic": (b"ftyp",),
+    ".mp4": (b"ftyp",),
+}
+#: 认不出文件头的类型（没有登记魔数的扩展名）至少要有这么多字节才算写完了
+_MIN_MEDIA_BYTES = 100
+
+
+def _looks_complete(path: str) -> bool:
+    """文件存在、而且文件头对得上它的扩展名，才算「已经下载好」。
+
+    只看「文件在不在、大小是不是大于 0」是不够的：写盘中途被打断会留下一个半截文件，
+    那种文件照样「存在且非空」，于是被永远当成已下载，用户看到的是一张永远显示不出来的
+    图。有魔数可认的类型按文件头判断（不卡字节数，避免误伤很小的正常文件）；认不出的
+    类型退回看大小。
+    """
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) <= 0:
+            return False
+        ext = os.path.splitext(path)[1].lower()
+        magics = _MAGIC.get(ext)
+        if not magics:
+            return os.path.getsize(path) >= _MIN_MEDIA_BYTES
+        with open(path, "rb") as handle:
+            head = handle.read(12)
+        return any(head.startswith(magic) for magic in magics)
+    except OSError:
+        return False
+
+
+def _atomic_write(path: str, data: bytes) -> None:
+    """先写临时文件再改名：中途被打断时正式文件名下不会留下半截文件。"""
+    part = path + ".part"
+    try:
+        with open(part, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(part, path)
+    except BaseException:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
+
+
 def _existing_media(directory, prefix, names, exts=(".jpg", ".png", ".webp", ".gif", ".mp4")):
     """目录里已经躺着这几个（不带扩展名的）名字时，返回它的相对路径。"""
     for name in names:
@@ -183,7 +238,7 @@ def _existing_media(directory, prefix, names, exts=(".jpg", ".png", ".webp", ".g
             continue
         for ext in exts:
             path = os.path.join(directory, f"{name}{ext}")
-            if os.path.isfile(path) and os.path.getsize(path) > 0:
+            if _looks_complete(path):
                 return f"{prefix}/{name}{ext}"
     return None
 
@@ -203,14 +258,14 @@ def _save_emoji(url, emoji_dir):
     filename = base if (named and _has_image_ext(base)) else f"{base}{ext}"
     target = os.path.join(emoji_dir, filename)
     rel = f"emoji/{filename}"
-    if os.path.exists(target):
+    if _looks_complete(target):
         return rel
     data = fetch_with_retries(url)
     if len(data) < 100:
         return None
     os.makedirs(emoji_dir, exist_ok=True)
-    with open(target, "wb") as f:
-        f.write(data)
+    # 残缺文件（上次写盘被打断）在这里会被 _looks_complete 认出来并重新写一遍。
+    _atomic_write(target, data)
     return rel
 
 
@@ -229,8 +284,14 @@ def _save_image(origin_url, skey_hex, server_id, img_dir, video_dir=None):
 
     named = _server_image_name(origin_url)
     names = (named, server_id)
-    # 链接里那截名字的文件已经在本地就直接用它，不用再下一次。
-    existing = _existing_media(img_dir, "images", names)
+    # 预检只认「按消息号存的那份」：链接里的名字可能和别的图撞车，那种情况必须下载下来
+    # 比对内容再决定复用还是加后缀（见下面「重名不覆盖」），不能只看文件名在不在。
+    existing = _existing_media(img_dir, "images", (server_id,))
+    if existing:
+        return existing
+    # 解密出来可能是 mp4，落在 video_dir、同样按消息号命名 —— 以前只查 img_dir，
+    # 于是已经存在的 videos/<id>.mp4 每次都会被重新下载 + 解密一遍。
+    existing = _existing_media(video_dir, "videos", (server_id,))
     if existing:
         return existing
 
@@ -257,7 +318,7 @@ def _save_image(origin_url, skey_hex, server_id, img_dir, video_dir=None):
         filename = f"{server_id}{ext}"
     target = os.path.join(target_dir, filename)
     # 重名不覆盖：同名的另一张图（罕见）加一小截链接哈希区分开。
-    if os.path.exists(target) and os.path.getsize(target) > 0:
+    if _looks_complete(target):
         with open(target, "rb") as handle:
             if handle.read() == plain:
                 return f"{prefix}/{filename}"
@@ -266,10 +327,11 @@ def _save_image(origin_url, skey_hex, server_id, img_dir, video_dir=None):
         digest = hashlib.md5(origin_url.encode("utf-8")).hexdigest()[:6]
         filename = f"{stem}-{digest}{dot}{suffix}" if dot else f"{filename}-{digest}"
         target = os.path.join(target_dir, filename)
-        if os.path.exists(target):
+        if _looks_complete(target):
             return f"{prefix}/{filename}"
-    with open(target, "wb") as f:
-        f.write(plain)
+    # 先写临时文件再改名：中途被打断不会在正式文件名下留下半截文件（那种文件会被
+    # 下一轮当成「已下载」跳过，用户看到的是一张永远显示不出来的图）。
+    _atomic_write(target, plain)
     return f"{prefix}/{filename}"
 
 

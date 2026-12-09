@@ -5,6 +5,7 @@ import json
 import mimetypes
 import os
 import re
+import tempfile
 import time
 import urllib.parse
 
@@ -70,7 +71,9 @@ def build_export_filename(
     """
     export_time = time.localtime(time.time() if timestamp is None else timestamp)
     stamp = time.strftime("%Y%m%d%H%M%S", export_time)
-    extension = {"json": ".json", "txt": ".txt", "html": ".html"}.get(output_format, ".jsonl")
+    # 注意：这里只管文件名。本导出器会写的是 json / txt / jsonl 三种内容；单文件 HTML
+    # 由 extractor/html_exporter.py 负责（见它的 SingleFileHtmlExporter）。
+    extension = {"json": ".json", "txt": ".txt"}.get(output_format, ".jsonl")
     collision_suffix = f"_{collision_index}" if collision_index else ""
     suffix = f"{collision_suffix}_{stamp}_export{extension}"
     component = _safe_filename_component(
@@ -376,7 +379,10 @@ def plain_text_lines(messages, name_style: str = NAME_STYLE_FULL) -> list:
             if is_empty_system_message(msg):
                 continue                    # 这行根本不写，也就没有打断连着说的那串
             previous_sender = None          # 系统消息写出来就插了一行，后面要重新写昵称
-            lines.append(plain_text_line(name, content))
+            # 系统消息也用代号：正文里的「[A] 张三」和同一份文件里的系统消息「[张三]」
+            # 以前对不上（别名表跳过了系统消息），读的人要来回对照。
+            alias = aliases.get(name, name) if style != NAME_STYLE_FULL else name
+            lines.append(plain_text_line(alias, content))
             continue
         sender = str((msg or {}).get("sender") or "") or name
         if sender == previous_sender:
@@ -745,7 +751,12 @@ class ChatLabExporter:
         from common.db import init_db
         init_db()
         conn = get_db()
+        try:
+            return self._export(conn, output_path)
+        finally:
+            conn.close()                      # 任何一步抛错都要关连接，否则句柄会一直漏
 
+    def _export(self, conn, output_path: str | None) -> str | None:
         # Detect owner
         owner_uid, owner_name = detect_owner(conn)
         # 认不出来时沿用旧行为：名字留「我」，uid 留空（sender_uid 也为空的系统行就显示「我」）
@@ -765,8 +776,7 @@ class ChatLabExporter:
 
         if not row:
             print(f"[-] 未找到会话: {self.conv_name or '(any)'}")
-            conn.close()
-            return
+            return None
 
         conv_id = row["conv_id"]
         conv_name = row["name"]
@@ -863,39 +873,65 @@ class ChatLabExporter:
                 ref_count += 1
             chatlab_messages.append(chatlab_msg)
 
-        conn.close()
-
         # Write output
         os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
 
+        # 先写临时文件，成功后再改名成正式文件：磁盘满、进程被杀、编码异常时，目标路径上
+        # 不会留下一个半截文件，而界面上照样显示「导出完成」。
+        #
+        # 临时文件名由 mkstemp 生成，**不在原文件名后面拼后缀**：会话名可以很长（测试里
+        # 就有一条快到系统上限的中文名），再拼几个字符就会 ENAMETOOLONG，导出直接失败。
+        # 放在同一个目录里，才能保证后面的 os.replace 是同一文件系统上的原子改名。
+        tmp_fd, tmp_path = tempfile.mkstemp(
+            dir=os.path.dirname(output_path) or ".", prefix=".export-", suffix=".tmp",
+        )
+        os.close(tmp_fd)
+
+        def _write_all() -> None:
+            if self.output_format == "json":
+                output = {**header, "members": members, "messages": chatlab_messages}
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    json.dump(output, f, ensure_ascii=False)
+                    f.flush()
+                    os.fsync(f.fileno())
+            elif self.output_format == "txt":
+                # 一条消息一行；同一个人连着说话时只有第一条写昵称，后面几条省略、不缩进。
+                # 用代号代替昵称时，文件开头先写一份对照表（见 plain_text_lines）。
+                # 只有 "[系统消息]" 标签、没有正文的空壳通知整行不写。
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    for line in plain_text_lines(chatlab_messages, self.name_style):
+                        f.write(line + "\n")
+                    f.flush()
+                    os.fsync(f.fileno())
+            else:
+                # JSONL format
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    header_line = {"_type": "header", **header}
+                    f.write(json.dumps(header_line, ensure_ascii=False) + "\n")
+                    for member in members:
+                        member_line = {"_type": "member", **member}
+                        f.write(json.dumps(member_line, ensure_ascii=False) + "\n")
+                    for msg in chatlab_messages:
+                        msg_line = {"_type": "message", **msg}
+                        f.write(json.dumps(msg_line, ensure_ascii=False) + "\n")
+                    f.flush()
+                    os.fsync(f.fileno())
+
+        try:
+            _write_all()
+            os.replace(tmp_path, output_path)
+        except BaseException:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+            raise
         if self.output_format == "json":
-            output = {**header, "members": members, "messages": chatlab_messages}
-            with open(output_path, "w", encoding="utf-8") as f:
-                json.dump(output, f, ensure_ascii=False)
             print(f"[+] JSON 导出完成: {output_path}")
         elif self.output_format == "txt":
-            # 一条消息一行；同一个人连着说话时只有第一条写昵称，后面几条省略、不缩进。
-            # 用代号代替昵称时，文件开头先写一份对照表（见 plain_text_lines）。
-            # 只有 "[系统消息]" 标签、没有正文的空壳通知整行不写。
             skipped_empty = sum(1 for msg in chatlab_messages if is_empty_system_message(msg))
-            with open(output_path, "w", encoding="utf-8") as f:
-                for line in plain_text_lines(chatlab_messages, self.name_style):
-                    f.write(line + "\n")
             print(f"[+] 纯文本导出完成: {output_path}")
         else:
-            # JSONL format
-            with open(output_path, "w", encoding="utf-8") as f:
-                # Header line
-                header_line = {"_type": "header", **header}
-                f.write(json.dumps(header_line, ensure_ascii=False) + "\n")
-                # Member lines
-                for member in members:
-                    member_line = {"_type": "member", **member}
-                    f.write(json.dumps(member_line, ensure_ascii=False) + "\n")
-                # Message lines
-                for msg in chatlab_messages:
-                    msg_line = {"_type": "message", **msg}
-                    f.write(json.dumps(msg_line, ensure_ascii=False) + "\n")
             print(f"[+] JSONL 导出完成: {output_path}")
 
         print(f"  消息: {len(chatlab_messages)}")

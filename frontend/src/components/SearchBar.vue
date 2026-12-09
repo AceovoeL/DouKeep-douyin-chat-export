@@ -402,13 +402,14 @@ function formatTime(ts) {
 </script>
 
 <style scoped>
-.search-panel { width: 100%; height: 100%; min-height: 0; display: flex; flex-direction: column;
+.search-panel { width: var(--search-panel-width, 100%); height: 100%; min-height: 0; display: flex; flex-direction: column;
+  /* 和弹窗同一套毛玻璃：面板背后压着聊天内容，底色太透，正文就会跟着背景一起花 */
   background: linear-gradient(200deg,
-    color-mix(in srgb, var(--bg-secondary) 60%, transparent),
-    color-mix(in srgb, var(--bg-secondary) 42%, transparent));
-  -webkit-backdrop-filter: blur(24px) saturate(1.35);
-  backdrop-filter: blur(24px) saturate(1.35);
-  border-left: 1px solid color-mix(in srgb, var(--text-primary) 9%, transparent);
+    color-mix(in srgb, var(--bg-secondary) 86%, transparent),
+    color-mix(in srgb, var(--bg-secondary) 74%, transparent));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  border-left: 1px solid var(--glass-ring);
   color: var(--text-primary); }
 .search-header { display: flex; align-items: center; gap: 8px; padding: 14px 12px; min-height: 62px; border-bottom: 1px solid var(--border-soft); }
 .search-header strong { font-size: 13px; font-weight: 500; }

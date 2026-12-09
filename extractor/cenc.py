@@ -210,8 +210,21 @@ def decrypt_cenc_mp4(encrypted_bytes: bytes, key_hex: str) -> bytes:
     if not traks:
         raise ValueError("no trak boxes in moov")
 
+    failures = []
     for trak in traks:
-        n, _ = _decrypt_track_inplace(buf, trak[1] + trak[2],
+        n, reason = _decrypt_track_inplace(buf, trak[1] + trak[2],
                                             trak[1] + trak[3], key)
-        # If a track has no senc, skip silently — some tracks may be unencrypted
+        if n:
+            continue
+        # 这条轨道到底是不是加密的？看它有没有 senc（或者有没有加密采样入口）。
+        # 没有 senc = 本来就没加密（有些轨道确实如此），静默跳过；
+        # 有 senc 却解不出来（缺 stsz/stsc/stco，或者条数对不上）= 解密失败，必须报出来 ——
+        # 以前这里一律静默，上层把仍然加密的字节当成功写盘并记进数据库，用户拿到一个
+        # 打不开的 mp4，而且以后每一轮都被当成「已下载」跳过。
+        has_senc = bool(find_box(buf, trak[1] + trak[2], trak[1] + trak[3],
+                                 ['mdia', 'minf', 'stbl', 'senc']))
+        if has_senc:
+            failures.append(reason)
+    if failures:
+        raise ValueError("CENC 解密失败：" + "；".join(failures))
     return bytes(buf)

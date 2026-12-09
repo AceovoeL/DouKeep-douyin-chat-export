@@ -35,8 +35,8 @@ def _seed(conv_id, count, *, hidden_every=0, last_message_time=10):
             insert_message(conn, f"{conv_id}-m{i}", conv_id, i,
                            content=f"msg{i}", timestamp=i)
     conn.execute(
-        "UPDATE conversations SET message_count = ?, display_count = NULL "
-        "WHERE conv_id = ?",
+        "UPDATE conversations SET message_count = ?, display_count = NULL, "
+        "display_count_computed = NULL WHERE conv_id = ?",
         (count, conv_id),
     )
     conn.commit()
@@ -95,15 +95,36 @@ def test_small_conversation_is_accurate_on_the_first_request(temp_db):
 
 
 def test_stored_count_wins_and_is_reused(temp_db):
-    """库里已经算过的，直接用，不必再读消息。"""
+    """阅读端算好的那一列（display_count_computed）有值就直接用，不必再读消息。
+
+    采集端自己那列 display_count 现在不再被读端读取，也不被读端改写。
+    """
     _seed("c1", 10)
     conn = database.get_db()
-    conn.execute("UPDATE conversations SET display_count = 7 WHERE conv_id = 'c1'")
+    conn.execute("UPDATE conversations SET display_count_computed = 7 WHERE conv_id = 'c1'")
     conn.commit()
     conn.close()
 
     items, _ = database.get_conversations()
     assert items[0]["display_count"] == 7
+    # 采集端那一列原样没动
+    conn = database.get_db()
+    row = conn.execute("SELECT display_count FROM conversations WHERE conv_id = 'c1'").fetchone()
+    conn.close()
+    assert row["display_count"] is None
+
+
+def test_computed_count_is_written_back_to_the_new_column(temp_db, monkeypatch):
+    """小会话当场算准之后，写回新列 display_count_computed（不碰 display_count）。"""
+    _seed("c1", 10, hidden_every=5)
+    database.get_conversations()
+    conn = database.get_db()
+    row = conn.execute(
+        "SELECT display_count, display_count_computed FROM conversations WHERE conv_id = 'c1'"
+    ).fetchone()
+    conn.close()
+    assert row["display_count_computed"] == 8
+    assert row["display_count"] is None
 
 
 def test_cache_is_dropped_when_data_changes(temp_db):
@@ -112,12 +133,12 @@ def test_cache_is_dropped_when_data_changes(temp_db):
     items, _ = database.get_conversations()
     assert items[0]["display_count"] == 10
 
-    # 模拟抓取器刷新统计：条数变了、display_count 回到「待重算」。
+    # 模拟抓取器刷新统计：条数变了、两列显示条数都回到「待重算」。
     conn = database.get_db()
     insert_message(conn, "c1-new", "c1", 11, content="新的", timestamp=11)
     conn.execute(
         "UPDATE conversations SET message_count = 11, display_count = NULL, "
-        "last_message_time = 11 WHERE conv_id = 'c1'"
+        "display_count_computed = NULL, last_message_time = 11 WHERE conv_id = 'c1'"
     )
     conn.commit()
     conn.close()
@@ -149,7 +170,7 @@ def test_senders_are_cached_and_invalidate_with_the_same_stamp(temp_db):
     insert_message(conn, "m4", "c1", 4, sender_uid="u1", content="d", timestamp=4)
     conn.execute(
         "UPDATE conversations SET message_count = 4, display_count = NULL, "
-        "last_message_time = 4 WHERE conv_id = 'c1'"
+        "display_count_computed = NULL, last_message_time = 4 WHERE conv_id = 'c1'"
     )
     conn.commit()
     conn.close()

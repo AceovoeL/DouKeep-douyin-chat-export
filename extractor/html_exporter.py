@@ -11,6 +11,7 @@ import base64
 import html
 import os
 import re
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -162,7 +163,23 @@ class SingleFileHtmlExporter:
             start_ts=self.start_ts,
             end_ts=self.end_ts,
         )
-        Path(output_path).write_text(doc, encoding="utf-8")
+        # 目录可能还不存在（调用方给了个新目录）；先写临时文件再改名，中途失败不会
+        # 在目标路径留下一个打不开的半截 HTML。
+        os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+        # 临时文件同样用短名字：长会话名再加后缀会超出系统文件名上限。
+        tmp_fd, tmp_path = tempfile.mkstemp(
+            dir=os.path.dirname(output_path) or ".", prefix=".html-export-", suffix=".tmp",
+        )
+        os.close(tmp_fd)
+        try:
+            Path(tmp_path).write_text(doc, encoding="utf-8")
+            os.replace(tmp_path, output_path)
+        except BaseException:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+            raise
         size_mb = os.path.getsize(output_path) / (1024 * 1024)
         print(f"[+] HTML 导出完成: {output_path} ({size_mb:.1f} MB, {len(rows)} 条消息)")
         return output_path

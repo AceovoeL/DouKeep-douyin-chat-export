@@ -83,11 +83,34 @@
   --dur-fast: 0.16s;
   --dur-base: 0.22s;
   --ease-out: cubic-bezier(0.2, 0.9, 0.25, 1);
+  /* 侧栏 / 查找面板收放：单独的时长和曲线，先快后慢地滑出来，不是匀速地「咔」一下。
+     张开比收起略慢一点，收起快一点才有「收进去」的手感。 */
+  --dur-panel-open: 0.3s;
+  --dur-panel-close: 0.24s;
+  --ease-panel-open: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-panel-close: cubic-bezier(0.5, 0, 0.35, 1);
+  /* 面板里的内容跟着面板一起滑走多少（0~1，1 = 整块滑出去）。
+     取一半就够看出在动，又能保证任何一帧都不会在面板边上露出空隙。 */
+  --panel-travel: 0.5;
 
   /* 现代外观的通用层次：柔和描边、悬浮底色、焦点圈 */
   --border-soft: color-mix(in srgb, var(--text-primary) 8%, transparent);
   --surface-soft: color-mix(in srgb, var(--text-primary) 5%, transparent);
   --focus-ring: 0 0 0 3px color-mix(in srgb, var(--text-primary) 16%, transparent);
+
+  /* 毛玻璃材料：所有浮层（弹窗、抽屉、看图、选择列表）共用这一套。
+     两条经验：底色给到 90% 左右，字要的是对比度，透明过头正文就糊在背景上；
+     描边只用很淡的一圈 --glass-ring，实心一圈会把浮层框死、按钮像贴了胶带。 */
+  --glass-blur: 26px;
+  --glass-saturate: 1.5;
+  --glass-bg: color-mix(in srgb, var(--bg-secondary) 90%, transparent);
+  --glass-bg-soft: color-mix(in srgb, var(--bg-secondary) 80%, transparent);
+  --glass-ring: color-mix(in srgb, var(--text-primary) 12%, transparent);
+  --glass-sheen: inset 0 1px 0 color-mix(in srgb, #ffffff 16%, transparent);
+  --glass-shadow: 0 30px 72px -32px rgba(0, 0, 0, 0.68);
+  /* 遮罩：浮层背后压暗 + 虚化，越靠上的层越重 */
+  --mask-strong: color-mix(in srgb, #05060a 52%, transparent);
+  --mask-soft: color-mix(in srgb, #05060a 36%, transparent);
 }
 
 /* 皮肤：微信绿 */

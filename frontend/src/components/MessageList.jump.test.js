@@ -4,13 +4,13 @@
  *
  * 用户 2026-11-17 反馈：在搜索结果里点一条消息，界面一直转圈、跳不过去；
  * 而点「↑ 最早消息」这种按钮很快。原因有两处：
- *   1. 点搜索结果时，App 会同时换会话对象并设 jumpToSeq；「补齐会话详情」回来
+ *   1. 点搜索结果时，App 会同时换会话对象并设 jumpToMsgId；「补齐会话详情」回来
  *      后又把会话对象换成新的，MessageList 的会话 watcher 因此再跑一次，把正在
  *      进行的跳转请求顶成了过期请求；
  *   2. 过期请求早退时没人把 loading 关掉，也没人再发起新请求 —— 于是一直转。
  *
  * 这里盯住三件事：
- *   - 跳转从「目标前 50 条」开始取（after_seq），目标会被高亮；
+ *   - 跳转从「目标前 50 条」开始取（around_msg_id），目标会被高亮；
  *   - 跳转途中会话对象又被替换一次，也一定会补发新请求，转圈收得起来；
  *   - 旧请求晚到不会把新请求的转圈关掉、也不会把界面固定在转圈状态。
  */
@@ -88,19 +88,20 @@ describe('从搜索结果跳到某条消息', () => {
     const jumped = vi.fn()
     const { app, host, props } = mount({
       conversation: { conv_id: 'a', name: '测试会话' },
-      jumpToSeq: null,
+      jumpToMsgId: null,
       onJumped: jumped,
     })
     await flush()
     expect(calls.length).toBe(1)                 // 初次加载最新一页
     await resolveCall(0, msgPage(900, 999))
 
-    // 跟 App.vue 里点搜索结果一样：换会话对象 + 给跳转目标
+    // 跟 App.vue 里点搜索结果一样：换会话对象 + 给跳转目标（消息 ID，不是序号）
     props.conversation = { conv_id: 'a', name: '测试会话' }
-    props.jumpToSeq = 150
+    props.jumpToMsgId = 'm150'
     await flush()
     expect(calls.length).toBe(2)
-    expect(calls[1].url).toContain('after_seq=100')   // 150 - 50
+    expect(calls[1].url).toContain('around_msg_id=m150')
+    expect(calls[1].url).toContain('around_offset=50')
 
     await resolveCall(1, msgPage(101, 200))
     expect(jumped).toHaveBeenCalledTimes(1)
@@ -114,14 +115,14 @@ describe('从搜索结果跳到某条消息', () => {
     const jumped = vi.fn()
     const { app, host, props } = mount({
       conversation: { conv_id: 'a', name: '测试会话' },
-      jumpToSeq: null,
+      jumpToMsgId: null,
       onJumped: jumped,
     })
     await flush()
     await resolveCall(0, msgPage(900, 999))
 
     props.conversation = { conv_id: 'a', name: '测试会话' }
-    props.jumpToSeq = 150
+    props.jumpToMsgId = 'm150'
     await flush()
     expect(calls.length).toBe(2)                 // 跳转请求挂起中
 
@@ -130,7 +131,7 @@ describe('从搜索结果跳到某条消息', () => {
     props.conversation = { conv_id: 'a', name: '测试会话' }
     await flush()
     expect(calls.length).toBe(3)
-    expect(calls[2].url).toContain('after_seq=100')
+    expect(calls[2].url).toContain('around_msg_id=m150')
 
     await resolveCall(1, msgPage(101, 200))      // 旧请求晚到
     await resolveCall(2, msgPage(101, 200))      // 新请求收尾

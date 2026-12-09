@@ -753,7 +753,7 @@ import {
   getEasterRedpackCard, isEasterRedpackCard, clearEasterRedpackCardCache,
 } from '@/lib/easterRedpackCard'
 import { getInviteCard, isInviteCard, getMusicCard, clearSystemCardCache } from '@/lib/cardKinds'
-import { retryVideoWithTranscode, retryVideoIfUndecodable } from '@/lib/mediaPlayback'
+import { retryVideoWithTranscode, retryVideoIfUndecodable, stopDialogVideos } from '@/lib/mediaPlayback'
 import { senderDisplayName, selfPickerOptions, pickerOptionLabel } from '@/lib/selfIdentity'
 import { getSpiritAi } from '@/lib/spiritAi'
 import { readStoredSelfUid, writeStoredSelfUid, clearLegacyGlobalSelfUid } from '@/lib/selfView'
@@ -787,7 +787,7 @@ import ShareCard from './ShareCard.vue'
 const props = defineProps({
   conversation: Object,
   searchHighlight: String,
-  jumpToSeq: Number,
+  jumpToMsgId: String,
   // 截图模式：只加载 [startSeq, endSeq] 区间，隐藏交互 chrome，不绑定滚动
   staticRange: Object,
   embeddedMessages: Array,
@@ -800,9 +800,9 @@ const bubbleCatalog = ref({})
 const total = ref(0)
 const loading = ref(false)
 let scrollLocked = false  // 防止程序化滚动触发无限加载
-// 最近一次「跳到第 seq 条」是由谁发起的加载。会话切换和 jumpToSeq 变化经常在
+// 最近一次「跳到某条消息」是由谁发起的加载。会话切换和 jumpToMsgId 变化经常在
 // 同一次刷新里一起发生，用这个标记让两个 watcher 只加载一次。
-let loadedJumpSeq = null
+let loadedJumpMsgId = null
 const hasOlder = ref(false)
 const hasNewer = ref(false)
 const listRef = ref(null)
@@ -1000,6 +1000,14 @@ async function toggleVoice(msg) {
 
 function onVoiceEnded(msgId) {
   if (playingVoiceId.value === msgId) playingVoiceId.value = null
+}
+
+// 换会话前把还在播的语音和视频停掉：媒体元素绑在旧列表的行上，行被清掉之后
+// 声音还会接着放。
+function stopAllMedia() {
+  for (const audio of voiceAudioRefs.values()) audio.pause()
+  playingVoiceId.value = null
+  stopDialogVideos(listRef.value)
 }
 
 // content_json 解析缓存
@@ -1675,6 +1683,19 @@ function openLivePhoto(msg) {
   lightboxSrc.value = cover
 }
 
+// 把任意字符串安全地放进 CSS 选择器。消息 ID 要直接拼进属性选择器，
+// 带引号、反斜杠之类字符时不转义会拼出非法（甚至匹配到别的行）的选择器。
+function cssEscape(value) {
+  const text = String(value)
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(text)
+  // 没有 CSS.escape 的环境（老浏览器、测试里的 jsdom）按规范手写一份：
+  // 控制字符用十六进制转义，其余非「字母数字下划线连字符」逐个加反斜杠。
+  return text.replace(/[^\w-]/g, (ch) => {
+    const code = ch.charCodeAt(0)
+    return code < 0x20 || code === 0x7f ? `\\${code.toString(16)} ` : `\\${ch}`
+  })
+}
+
 async function jumpToRefMsg(ref) {
   if (!ref || !ref.server_id || !props.conversation) return
   referenceError.value = ''
@@ -1682,11 +1703,17 @@ async function jumpToRefMsg(ref) {
   const canonicalId = `srv_${ref.server_id}`
   const embedded = props.embeddedMessages?.find(m => m.msg_id === canonicalId || m.msg_id.endsWith('/' + canonicalId))
   const msgId = embedded?.msg_id || canonicalId
+  const selector = `[data-msgid="${cssEscape(msgId)}"]`
   // 锁定滚动，防止无限加载干扰
   scrollLocked = true
+  // 和 fetchMessages 共用同一个请求号：这次跳转期间要是又发起了别的加载，
+  // 晚到的响应不能盖掉新请求已经画好的列表，转圈也只归最新那次请求管。
+  // 0 表示「还没发请求」（目标已经在列表里、或静态模式），那种情况不参与比较。
+  let requestId = 0
+  const isStale = () => requestId !== 0 && (requestId !== messageRequestId || props.conversation?.conv_id !== convId)
   try {
     // 先检查当前已加载的消息中是否有目标
-    const existing = listRef.value?.querySelector(`[data-msgid="${msgId}"]`)
+    const existing = listRef.value?.querySelector(selector)
     if (existing) {
       existing.scrollIntoView({ block: 'center' })
       highlightMsgId.value = msgId
@@ -1697,21 +1724,20 @@ async function jumpToRefMsg(ref) {
       referenceError.value = '引用的消息不在当前记录中'
       return
     }
-    // 需要加载目标消息附近的消息
-    const res = await fetch(`/api/messages/${msgId}`)
-    if (!res.ok) throw new Error()
-    const msg = await res.json()
-    if (props.conversation?.conv_id !== convId) return
-    if (msg.conv_id !== convId || !msg.seq) throw new Error()
-    const targetSeq = Math.max(0, msg.seq - 50)
+    // 需要加载目标消息附近的消息：按消息 ID 取「它前 50 条」开始的一页。
+    // 目标不在这个会话里时后端回 404（见 catch）。
+    requestId = ++messageRequestId
     loading.value = true
-    const url = `/api/conversations/${props.conversation.conv_id}/messages?page_size=100&after_seq=${targetSeq}`
-    const res2 = await fetch(url)
-    if (!res2.ok) throw new Error()
-    const data = await res2.json()
-    if (props.conversation?.conv_id !== convId) return
+    const res = await fetch(messagesUrl(convId, { aroundMsgId: msgId, aroundOffset: 50 }))
+    if (!res.ok) {
+      const err = new Error(`HTTP ${res.status}`)
+      err.status = res.status
+      throw err
+    }
+    const data = await res.json()
+    if (isStale()) return
+    if (!Array.isArray(data.items)) throw new Error('消息响应格式错误')
     resetParseCaches()
-    loading.value = false
     messages.value = data.items
     total.value = data.total
     hasOlder.value = data.has_older ?? true
@@ -1720,16 +1746,25 @@ async function jumpToRefMsg(ref) {
     loadUserInfoForMessages(data.items)
     loadSysRefs(data.items)
     await nextTick()
-    const el = listRef.value?.querySelector(`[data-msgid="${msgId}"]`)
+    if (isStale()) return
+    const el = listRef.value?.querySelector(selector)
     if (el) {
       el.scrollIntoView({ block: 'center' })
       highlightMsgId.value = msgId
       setTimeout(() => { highlightMsgId.value = null }, 2000)
     }
-  } catch {
-    referenceError.value = '引用的消息未归档或加载失败，无法定位'
+  } catch (e) {
+    if (isStale()) return
+    if (e?.status === 404) {
+      // 目标已经不在这个会话里（没归档、或者重新采集后被清掉）：游标作废，
+      // 退回最新一页，别让列表停在跳转前的半截状态。
+      referenceError.value = '引用的消息不在当前会话里，已回到最新消息'
+      fetchMessages(convId)
+    } else {
+      referenceError.value = '引用的消息未归档或加载失败，无法定位'
+    }
   } finally {
-    loading.value = false
+    if (requestId !== 0 && requestId === messageRequestId) loading.value = false
     setTimeout(() => { scrollLocked = false }, 300)
   }
 }
@@ -1744,39 +1779,98 @@ function openShare(msg) {
   }
 }
 
+// 发送者名单单独记请求号：它和消息加载是并行的两条路，共用消息那边的请求号
+// 会被同一次刷新里的 fetchMessages 顶掉，名单就永远不更新了。
+let senderRequestId = 0
+let sendersConvId = null  // senders.value 现在是哪个会话的名单
 async function fetchSenders(convId) {
+  const requestId = ++senderRequestId
+  if (sendersConvId !== convId) {
+    // 换会话先把名单清掉：这次要是没取回来，界面上留着的就是上一个会话的名单。
+    senders.value = []
+    sendersConvId = convId
+  }
   try {
-    const res = await fetch(`/api/conversations/${convId}/senders`)
-    senders.value = await res.json()
+    const res = await fetch(`/api/conversations/${encodeURIComponent(convId)}/senders`)
+    if (!res.ok) return
+    const data = await res.json()
+    // 慢响应回来时用户可能已经换了会话：不是最新这次请求、或者已经不在那个会话，
+    // 就别写 —— 否则上一个会话的名单会盖到当前会话上（「我是谁」跟着串）。
+    if (requestId !== senderRequestId || props.conversation?.conv_id !== convId) return
+    if (!Array.isArray(data)) return
+    senders.value = data
     // 预加载发送者的用户信息
-    for (const s of senders.value) {
+    for (const s of data) {
       fetchUserInfo(s.sender_uid)
     }
   } catch {}
 }
 
-async function fetchMessages(convId, beforeSeq = null, afterSeq = null, replace = false) {
+// 拼一页消息的地址；不给游标就是最新一页。
+// 翻页和跳转一律用消息 ID 当游标：采集端每次抓完都会把整个会话的 seq 重排成 1..N，
+// 界面手里记着的 seq 随时会指向另一条消息，msg_id 不会变。
+function messagesUrl(convId, cursor = null) {
+  const base = `/api/conversations/${encodeURIComponent(convId)}/messages?page_size=100`
+  if (!cursor) return base
+  if (cursor.fromStart) {
+    // 「最早一页」：界面手里没有第一条消息的 ID，只能让后端从最开头取。
+    // 这里的 0 是「第一条之前」的哨兵，不是某条消息的序号。
+    return `${base}&after_seq=0`
+  }
+  if (cursor.beforeMsgId) return `${base}&before_msg_id=${encodeURIComponent(cursor.beforeMsgId)}`
+  if (cursor.afterMsgId) return `${base}&after_msg_id=${encodeURIComponent(cursor.afterMsgId)}`
+  if (cursor.aroundMsgId) {
+    return `${base}&around_msg_id=${encodeURIComponent(cursor.aroundMsgId)}&around_offset=${cursor.aroundOffset ?? 50}`
+  }
+  return base
+}
+
+// 把一页新消息接到列表一端，按 msg_id 去掉已经在列表里的行。
+// 重新采集、消息重新归档之后两页可能重叠，不去重会出现两条一模一样的消息。
+function mergeMessages(existing, incoming, side) {
+  const seen = new Set()
+  for (const msg of existing) if (msg?.msg_id) seen.add(msg.msg_id)
+  const fresh = []
+  for (const msg of incoming) {
+    if (msg?.msg_id) {
+      if (seen.has(msg.msg_id)) continue
+      seen.add(msg.msg_id)
+    }
+    fresh.push(msg)
+  }
+  // added = 真正接上去的条数：0 说明这一页全是列表里已有的，再要下一页只会原地打转。
+  return { list: side === 'older' ? [...fresh, ...existing] : [...existing, ...fresh], added: fresh.length }
+}
+
+// 返回 true 表示「这一页确实是本次请求取到并用上的」，被顶掉或失败时返回 false。
+async function fetchMessages(convId, cursor = null, replace = false) {
   const requestId = ++messageRequestId
   // 任何新的加载都结束上一轮的贴底跟随，避免和翻页的滚动补偿打架
   stopFollowBottom()
   loading.value = true
   loadError.value = ''
-  let url = `/api/conversations/${convId}/messages?page_size=100`
-  if (beforeSeq !== null) url += `&before_seq=${beforeSeq}`
-  if (afterSeq !== null) url += `&after_seq=${afterSeq}`
   let data
   try {
-    const res = await fetch(url)
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const res = await fetch(messagesUrl(convId, cursor))
+    if (!res.ok) {
+      const err = new Error(`HTTP ${res.status}`)
+      err.status = res.status
+      throw err
+    }
     data = await res.json()
-    if (requestId !== messageRequestId || props.conversation?.conv_id !== convId) return
+    if (requestId !== messageRequestId || props.conversation?.conv_id !== convId) return false
     if (!Array.isArray(data.items)) throw new Error('消息响应格式错误')
   } catch (e) {
-    if (requestId !== messageRequestId || props.conversation?.conv_id !== convId) return
+    if (requestId !== messageRequestId || props.conversation?.conv_id !== convId) return false
+    if (cursor && !cursor.fromStart && e?.status === 404) {
+      // 游标指向的消息已经不在这个会话里（重新采集过，或者被删了）：
+      // 这一页取不到，退回最新一页，界面至少是连贯的。收尾交给新的请求号。
+      return fetchMessages(convId)
+    }
     loadError.value = `消息加载失败（${e.message}），请重试；持续失败请查看服务端日志`
     scrollLocked = false
     console.error('加载消息失败', e)
-    return
+    return false
   } finally {
     // 转圈只归「最新这一次请求」管：被新请求顶掉的旧请求早退时不能去关新请求的转圈，
     // 但也不能漏关自己的 —— 以前两个 return 会把 loading 永远留成 true，
@@ -1788,7 +1882,7 @@ async function fetchMessages(convId, beforeSeq = null, afterSeq = null, replace 
   resetParseCaches()
 
   scrollLocked = true
-  if (beforeSeq === null && afterSeq === null) {
+  if (!cursor) {
     // 初始加载（最新消息）
     messages.value = data.items
     hasOlder.value = !!data.has_older
@@ -1803,17 +1897,21 @@ async function fetchMessages(convId, beforeSeq = null, afterSeq = null, replace 
     hasNewer.value = !!data.has_newer
     playEnter()
     await nextTick()
-    if (afterSeq === 0 && listRef.value) listRef.value.scrollTop = 0
-  } else if (afterSeq !== null) {
+    if (cursor.fromStart && listRef.value) listRef.value.scrollTop = 0
+  } else if (cursor.afterMsgId) {
     // 向下加载更新的消息。
-    messages.value = [...messages.value, ...data.items]
-    hasNewer.value = data.items.length > 0 && !!data.has_newer
+    const merged = mergeMessages(messages.value, data.items, 'newer')
+    messages.value = merged.list
+    // 一条新的都没接上（后端说还有更新、给回来的却全是列表里已有的）就别再要了，
+    // 否则同一个游标会被反复请求。
+    hasNewer.value = merged.added > 0 && !!data.has_newer
   } else {
     // 加载更早的消息（向上加载更多）
     const list = listRef.value
     const prevHeight = list ? list.scrollHeight : 0
-    messages.value = [...data.items, ...messages.value]
-    hasOlder.value = data.items.length > 0 && !!data.has_older
+    const merged = mergeMessages(messages.value, data.items, 'older')
+    messages.value = merged.list
+    hasOlder.value = merged.added > 0 && !!data.has_older
     await nextTick()
     if (list) list.scrollTop = list.scrollHeight - prevHeight
   }
@@ -1824,18 +1922,31 @@ async function fetchMessages(convId, beforeSeq = null, afterSeq = null, replace 
   loadUserInfoForMessages(data.items)
   // 异步加载系统消息引用的视频
   loadSysRefs(data.items)
+  return true
+}
+
+// 取列表一端那条消息的 ID 当翻页游标。列表按时间从旧到新排：最旧那条的 ID 是
+// 「更早一页」的锚点，最新那条的 ID 是「更新一页」的锚点。
+// 个别异常行没有 msg_id，先滤掉再取；一条有效 ID 都没有就直接不发请求 ——
+// 凑不出游标时硬发只会得到一个非法参数。
+function edgeMsgId(side) {
+  const ids = messages.value.map(m => m?.msg_id).filter(id => id !== null && id !== undefined && id !== '')
+  if (!ids.length) return null
+  return side === 'oldest' ? ids[0] : ids[ids.length - 1]
 }
 
 function loadOlder() {
   if (!props.conversation || !messages.value.length || !hasOlder.value || loading.value) return
-  const minSeq = Math.min(...messages.value.map(m => m.seq))
-  fetchMessages(props.conversation.conv_id, minSeq)
+  const oldestId = edgeMsgId('oldest')
+  if (!oldestId) return
+  fetchMessages(props.conversation.conv_id, { beforeMsgId: oldestId })
 }
 
 function loadNewer() {
   if (!props.conversation || !messages.value.length || !hasNewer.value || loading.value) return
-  const maxSeq = Math.max(...messages.value.map(m => m.seq))
-  fetchMessages(props.conversation.conv_id, null, maxSeq)
+  const newestId = edgeMsgId('newest')
+  if (!newestId) return
+  fetchMessages(props.conversation.conv_id, { afterMsgId: newestId })
 }
 
 // 截图模式：一次性加载闭区间消息，等用户信息与引用卡片就绪后通知父组件
@@ -1866,36 +1977,40 @@ async function fetchStaticRange(convId) {
 
 async function jumpToTop() {
   if (!props.conversation) return
-  await fetchMessages(props.conversation.conv_id, null, 0, true)
+  await fetchMessages(props.conversation.conv_id, { fromStart: true }, true)
 }
 
 async function jumpToBottom() {
   if (!props.conversation) return
-  // 重新加载最新消息（无 beforeSeq / afterSeq）
+  // 重新加载最新消息（不带游标）
   await fetchMessages(props.conversation.conv_id)
 }
 
-// 跳到指定 seq：先取目标前 50 条开始的一页（目标基本都在这一页里），
+// 跳到指定消息：按消息 ID 取「目标前 50 条」开始的一页（目标就在这一页里），
 // 万一不在（消息中间有被过滤掉的空洞）就再往后补几页，最后滚动并高亮。
-async function loadAroundJump(convId, seq) {
+async function loadAroundJump(convId, msgId) {
   messages.value = []
   resetParseCaches()
-  const targetSeq = Math.max(0, seq - 50)
-  await fetchMessages(convId, null, targetSeq, true)
+  const loaded = await fetchMessages(convId, { aroundMsgId: msgId, aroundOffset: 50 }, true)
+  if (!loaded) {
+    // 被更新的请求顶掉了，或者这次加载失败了：目标页没取到，但 App 那边挂着的
+    // 跳转目标要清掉，否则下次换会话还会拿它再跳一次。
+    if (props.conversation?.conv_id === convId) emit('jumped')
+    return
+  }
   for (let extra = 0; extra < 3; extra++) {
     if (props.conversation?.conv_id !== convId) return
-    if (!messages.value.length || messages.value.some(m => m.seq === seq)) break
+    if (!messages.value.length || messages.value.some(m => m.msg_id === msgId)) break
     if (!hasNewer.value) break
-    // 个别异常行没有 seq，凑出 NaN 会让请求参数非法，这里只取有效序号
-    const seqs = messages.value.map(m => Number(m.seq)).filter(n => Number.isFinite(n))
-    if (!seqs.length) break
-    await fetchMessages(convId, null, Math.max(...seqs))
+    const newestId = edgeMsgId('newest')
+    if (!newestId) break
+    if (!(await fetchMessages(convId, { afterMsgId: newestId }))) break
     await nextTick()
   }
   if (props.conversation?.conv_id !== convId) return
   await nextTick()
-  const targetMsg = messages.value.find(m => m.seq === seq)
-  const el = targetMsg && listRef.value?.querySelector(`[data-msgid="${targetMsg.msg_id}"]`)
+  const targetMsg = messages.value.find(m => m.msg_id === msgId)
+  const el = targetMsg && listRef.value?.querySelector(`[data-msgid="${cssEscape(targetMsg.msg_id)}"]`)
   if (el) {
     el.scrollIntoView({ block: 'center' })
     highlightMsgId.value = targetMsg.msg_id
@@ -2016,6 +2131,9 @@ watch(() => props.conversation, (conv) => {
   }
   if (props.embeddedMessages) return
   if (conv) {
+    // 旧会话的语音和视频可能还在放：媒体元素绑在旧列表的行上，行被清掉之后
+    // 声音还会接着放，所以先停掉再换内容。
+    stopAllMedia()
     messages.value = []
     hasOlder.value = false
     hasNewer.value = false
@@ -2025,12 +2143,12 @@ watch(() => props.conversation, (conv) => {
       return
     }
     fetchSenders(conv.conv_id)
-    // 搜索 / 日期 / 引用跳转：会话切换和 jumpToSeq 往往同时发生，统一在这里发起
-    // 加载。以前把活留给 jumpToSeq watcher，那个 watcher 一旦因为值没变而不触发，
+    // 搜索 / 日期 / 引用跳转：会话切换和 jumpToMsgId 往往同时发生，统一在这里发起
+    // 加载。把活留给 jumpToMsgId watcher 的话，它一旦因为值没变而不触发，
     // 界面就会停在「加载中…」一直转。
-    const jumpSeq = props.jumpToSeq ?? null
-    loadedJumpSeq = jumpSeq
-    if (jumpSeq) loadAroundJump(conv.conv_id, jumpSeq)
+    const jumpId = props.jumpToMsgId ?? null
+    loadedJumpMsgId = jumpId
+    if (jumpId) loadAroundJump(conv.conv_id, jumpId)
     else fetchMessages(conv.conv_id)
   } else {
     loading.value = false
@@ -2048,18 +2166,18 @@ watch(() => props.embeddedMessages, (items) => {
 
 watch(() => props.selfUidOverride, (uid) => { selfUid.value = uid || '' })
 
-watch(() => props.jumpToSeq, async (seq) => {
-  if (!seq || !props.conversation) return
+watch(() => props.jumpToMsgId, async (msgId) => {
+  if (!msgId || !props.conversation) return
   // 同一个会话里只换了目标消息时，会话 watcher 不会跑，由这里兜底；
   // 会话也换了的话它已经在同一次刷新里加载过，别重复请求同一页。
-  if (loadedJumpSeq === seq) return
-  loadedJumpSeq = seq
-  await loadAroundJump(props.conversation.conv_id, seq)
+  if (loadedJumpMsgId === msgId) return
+  loadedJumpMsgId = msgId
+  await loadAroundJump(props.conversation.conv_id, msgId)
 })
 </script>
 
 <style scoped>
-.msg-profile-card { display: flex; align-items: center; gap: 12px; width: 280px; max-width: 100%; padding: 14px; background: var(--bg-secondary); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: var(--radius); text-decoration: none; }
+.msg-profile-card { display: flex; align-items: center; gap: 12px; width: 280px; max-width: 100%; padding: 14px; background: var(--bg-secondary); color: var(--text-primary); border: 1px solid var(--card-border); border-radius: var(--radius); text-decoration: none; }
 .msg-profile-card img { width: 56px; height: 56px; border-radius: 50%; object-fit: cover; }
 .msg-profile-card strong { font-size: 15px; }
 .msg-profile-card div div, .msg-profile-card small { font-size: 12px; color: var(--text-secondary); margin-top: 5px; }
@@ -2069,12 +2187,13 @@ watch(() => props.jumpToSeq, async (seq) => {
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  /* 聊天区本身也是一块磨砂玻璃：底层的淡色光透过它，才不会白得像张纸 */
+  /* 聊天区本身也是一块磨砂玻璃：底层的淡色光透过它，才不会白得像张纸。
+     但宁可厚一点 —— 1800 多条消息全压在这层上，太透的话正文会跟着底光一起发虚。 */
   background:
     linear-gradient(133deg, color-mix(in srgb, #ffffff 8%, transparent) 0%, transparent 42%),
     linear-gradient(180deg,
-      color-mix(in srgb, var(--bg-primary) 64%, transparent),
-      color-mix(in srgb, var(--bg-primary) 48%, transparent));
+      color-mix(in srgb, var(--bg-primary) 84%, transparent),
+      color-mix(in srgb, var(--bg-primary) 72%, transparent));
   /* 这一层是整块聊天区，量大：只做半透明，不加实时模糊，免得滚动掉帧 */
   position: relative;
 }
@@ -2154,21 +2273,29 @@ watch(() => props.jumpToSeq, async (seq) => {
 .picker-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0,0,0,0.5);
+  background: var(--mask-strong);
   z-index: 200;
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 20px;
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  backdrop-filter: blur(18px) saturate(1.3);
 }
 .picker-dialog {
-  background: var(--bg-secondary);
-  border-radius: 12px;
+  /* 和全站浮层同一套毛玻璃：底色 90%，字压在模糊层上也不会发虚 */
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  color: var(--text-primary);
+  border-radius: 16px;
   padding: 24px;
   min-width: 280px;
   /* 群聊里人选可能有一长串，超出屏幕时要能滚，别把对话框顶出去 */
   max-height: 80vh;
   overflow-y: auto;
-  box-shadow: 0 8px 30px rgba(0,0,0,0.4);
+  box-shadow: var(--glass-shadow), var(--glass-sheen);
+  border: 1px solid var(--glass-ring);
 }
 .picker-title {
   font-size: 16px;
@@ -2185,14 +2312,19 @@ watch(() => props.jumpToSeq, async (seq) => {
   justify-content: space-between;
   align-items: center;
   padding: 10px 14px;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
+  /* 默认只铺一层很淡的底，描边透明 —— 每一条都框一圈才是「突兀边框」的来源 */
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  border-radius: 10px;
   margin-bottom: 8px;
   cursor: pointer;
-  transition: border-color 0.15s;
+  transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
 }
-.picker-option:hover { border-color: var(--accent); }
-.picker-option.active { border-color: var(--accent); background: var(--bg-tertiary); }
+.picker-option:hover { background: color-mix(in srgb, var(--text-primary) 9%, transparent); }
+.picker-option.active {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
 .picker-uid { font-family: monospace; font-size: 13px; }
 .picker-count { font-size: 12px; color: var(--text-muted); }
 .picker-clear {
@@ -2378,7 +2510,7 @@ watch(() => props.jumpToSeq, async (seq) => {
   max-width: 440px;
   padding: 12px 14px;
   background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--card-border);
   border-radius: var(--radius);
   box-shadow: var(--shadow-sm);
   text-align: left;
@@ -3201,7 +3333,7 @@ watch(() => props.jumpToSeq, async (seq) => {
   gap: 8px;
   padding: 6px 10px;
   background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--card-border);
   border-radius: 8px;
   cursor: pointer;
   max-width: 280px;

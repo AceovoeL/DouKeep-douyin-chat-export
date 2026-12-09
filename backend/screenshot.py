@@ -33,15 +33,16 @@ def _mint_ephemeral_token() -> str:
     from backend import main  # lazy: avoid circular import at module load
 
     token = secrets.token_urlsafe(24)
-    # (过期时间, 设备记录 id)：截图是一次性短命钥匙，不进任何设备名单，id 留空
-    main._active_tokens[token] = (time.time() + _EPHEMERAL_TOKEN_TTL, "")
+    # 截图是一次性短命钥匙：单独登记在「允许放网址参数」的那本账里，不进登录令牌表、
+    # 也不进任何设备名单，用完立刻作废。
+    main.register_ephemeral_token(token, time.time() + _EPHEMERAL_TOKEN_TTL)
     return token
 
 
 def _revoke_ephemeral_token(token: str) -> None:
     from backend import main
 
-    main._active_tokens.pop(token, None)
+    main.revoke_ephemeral_token(token)
 
 
 async def _render_page_png(url: str, width: int, scale: int) -> bytes:

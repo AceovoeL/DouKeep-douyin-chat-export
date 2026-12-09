@@ -18,6 +18,11 @@ import time
 from common import paths
 
 
+#: 另一个进程正占着库时，最多等这么久（秒）再报错。采集进程和后端读接口经常同时开着
+#: 同一个库，SQLite 默认只等 5 秒，等不到就整条请求 500，聊天页直接打不开。
+BUSY_TIMEOUT_SECONDS = 30
+
+
 def connect(*, foreign_keys: bool = False, wal: bool = False) -> sqlite3.Connection:
     """Open a connection to the chat DB.
 
@@ -25,8 +30,10 @@ def connect(*, foreign_keys: bool = False, wal: bool = False) -> sqlite3.Connect
         foreign_keys: enable PRAGMA foreign_keys=ON (writer side).
         wal: enable PRAGMA journal_mode=WAL (writer side).
     """
-    conn = sqlite3.connect(paths.DB_PATH)
+    conn = sqlite3.connect(paths.DB_PATH, timeout=BUSY_TIMEOUT_SECONDS)
     conn.row_factory = sqlite3.Row
+    # 连接级的兜底（python 3.11 起 timeout 参数只管「等锁」，busy_timeout 管所有忙等）。
+    conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_SECONDS * 1000}")
     if wal:
         conn.execute("PRAGMA journal_mode=WAL")
     if foreign_keys:
@@ -53,6 +60,10 @@ def init_db():
             last_message_time INTEGER DEFAULT 0,
             message_count INTEGER DEFAULT 0,
             display_count INTEGER,
+            -- 阅读端算好的「真正显示出来的条数」（见 backend/database.py）。跟
+            -- display_count 分开存：采集端只维护 display_count，阅读端只写这一列，
+            -- 两边互不覆盖。NULL = 还没算过 / 数据变了要重算。
+            display_count_computed INTEGER,
             spark_days INTEGER,
             spark_icon TEXT,
             -- 「1 天后消失」「重燃中 2/3」这类状态原文；有值时 spark_days 是 0
@@ -123,46 +134,32 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_message_packets_conv
             ON message_packets(conv_id);
     """)
-    # 迁移：为旧数据库添加 ref_msg 列
-    try:
-        conn.execute("ALTER TABLE messages ADD COLUMN ref_msg TEXT")
-    except sqlite3.OperationalError:
-        pass  # 列已存在
-    # 迁移：为旧数据库添加 messages.live_video_path 列（实况图的小视频）
-    try:
-        conn.execute("ALTER TABLE messages ADD COLUMN live_video_path TEXT")
-    except sqlite3.OperationalError:
-        pass  # 列已存在
-    # 迁移：为旧数据库添加 conversations.avatar_url 列
-    try:
-        conn.execute("ALTER TABLE conversations ADD COLUMN avatar_url TEXT")
-    except sqlite3.OperationalError:
-        pass  # 列已存在
-    # 迁移：为旧数据库添加 conversations.display_count 列
-    # NULL 表示「还没算过」，阅读端（后端）取数据时会补算并写回。
-    try:
-        conn.execute("ALTER TABLE conversations ADD COLUMN display_count INTEGER")
-    except sqlite3.OperationalError:
-        pass  # 列已存在
-    # 迁移：会话列表上的「火花」天数与本地图标（见 common/spark_icons.py）
-    try:
-        conn.execute("ALTER TABLE conversations ADD COLUMN spark_days INTEGER")
-    except sqlite3.OperationalError:
-        pass  # 列已存在
-    try:
-        conn.execute("ALTER TABLE conversations ADD COLUMN spark_icon TEXT")
-    except sqlite3.OperationalError:
-        pass  # 列已存在
-    # 同样是火花：旧库没有「N 天后消失」这类说明文字的列，启动时补上
-    try:
-        conn.execute("ALTER TABLE conversations ADD COLUMN spark_note TEXT")
-    except sqlite3.OperationalError:
-        pass  # 列已存在
-    # 迁移：这个会话本次第一次调用消息 API 的时间（数据洞察的「数据统计截至」）
-    try:
-        conn.execute("ALTER TABLE conversations ADD COLUMN collected_at INTEGER")
-    except sqlite3.OperationalError:
-        pass  # 列已存在
+    # ── 迁移：给旧库补列 ──────────────────────────────────────────────────────
+    #
+    # 每一列都单独 try，因为旧库里可能已经有这一列了。**只有「列已存在」算正常**：
+    # 以前这里把任何 OperationalError 都吞掉，库正被采集进程锁着（database is locked）
+    # 或者库文件坏了，也会被当成「这一列已经有了」继续启动，日志里一点痕迹都没有，
+    # 之后所有读这一列的接口都报 no such column。
+    migrations = (
+        ("messages", "ref_msg", "TEXT"),
+        ("messages", "live_video_path", "TEXT"),
+        ("conversations", "avatar_url", "TEXT"),
+        ("conversations", "display_count", "INTEGER"),
+        ("conversations", "display_count_computed", "INTEGER"),
+        ("conversations", "spark_days", "INTEGER"),
+        ("conversations", "spark_icon", "TEXT"),
+        ("conversations", "spark_note", "TEXT"),
+        ("conversations", "collected_at", "INTEGER"),
+    )
+    for table, column, column_type in migrations:
+        try:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {column_type}")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" in str(exc).lower():
+                continue                      # 旧库已经有这一列：正常
+            # 别的错误（库被锁、库坏了、磁盘满…）：记下来，但别拦着启动 ——
+            # 读端对缺列是容忍的（按「还没算过」处理），下次启动再补。
+            print(f"[!] 补列 {table}.{column} 失败：{exc}（下次启动会再试）")
     conn.commit()
     conn.close()
 
@@ -194,16 +191,18 @@ def upsert_conversation(conn, conv_id, conv_type=1, name=None, participant_uids=
 
 
 def update_conversation_stats(conn, conv_id):
-    """刷新会话的原始条数与最后消息时间，并把 display_count 标为待重算。
+    """刷新会话的原始条数与最后消息时间，并把两列「显示条数」都标为待重算。
 
-    display_count（真正显示出来的条数，见 common/display_rules.py）由阅读端
-    按需计算后写回；这里改成 NULL 就表示"数据变了，之前算的不作数了"。
+    `display_count`（采集端自己的那列）和 `display_count_computed`（阅读端算好的那列）
+    一起置 NULL，表示「数据变了，之前算的不作数了」。阅读端算出来之后只写
+    `display_count_computed`，不会去动 `display_count`。
     """
     conn.execute(
         """UPDATE conversations SET
              message_count = (SELECT COUNT(*) FROM messages WHERE conv_id = ?),
              last_message_time = (SELECT MAX(timestamp) FROM messages WHERE conv_id = ?),
-             display_count = NULL
+             display_count = NULL,
+             display_count_computed = NULL
            WHERE conv_id = ?""",
         (conv_id, conv_id, conv_id),
     )

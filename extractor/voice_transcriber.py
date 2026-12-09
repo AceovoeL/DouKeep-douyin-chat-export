@@ -506,6 +506,9 @@ FETCH_RECOGNITION_EVAL_SCRIPT = """async (args) => {
                 'Accept': 'application/json',
             },
             body: JSON.stringify({req_list: reqList}),
+            // 没有超时的话，接口不响应 / 网络挂起 / 标签页被后台冻结时，page.evaluate
+            // 会永远等下去，这一批语音卡住整轮采集。
+            signal: AbortSignal.timeout(30000),
         });
         const text = await response.text();
         let body = null;
@@ -950,9 +953,13 @@ class VoiceTranscriber:
             batch = requests[start:start + self.batch_size]
             payload = [request.as_payload() for request in batch]
             try:
-                response = await self.page.evaluate(
-                    FETCH_RECOGNITION_EVAL_SCRIPT,
-                    [self.api_url, payload],
+                # 页面里的 fetch 有 30 秒超时；这里再兜一层，防止 evaluate 本身卡住。
+                response = await asyncio.wait_for(
+                    self.page.evaluate(
+                        FETCH_RECOGNITION_EVAL_SCRIPT,
+                        [self.api_url, payload],
+                    ),
+                    timeout=60,
                 )
                 parsed = parse_recognition_response(response, batch)
             except Exception as exc:

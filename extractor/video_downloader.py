@@ -158,8 +158,8 @@ def pending_cenc_jobs(conn, conv_id=None, limit=None, only=None):
             # 实况图的静态封面还没下：补小视频的同一轮里顺手补上
             "needs_cover": kind == "live" and not r["media_local_path"],
         })
-        if limit and len(jobs) >= limit:
-            return jobs
+    # limit 只在最后切片：以前是「凑够 limit 条就 return」，合并转发里的视频永远排在
+    # 普通视频后面，于是一旦普通视频够数，它们就整段被跳过、再也轮不到。
     jobs.extend(_forwarded_cenc_jobs(conn, conv_id, only, {j["msg_id"] for j in jobs}))
     if limit:
         return jobs[:limit]
@@ -371,10 +371,13 @@ async def save_cenc_jobs(page, jobs, *, conn=None, progress_cb=None,
                                 "log": log, "stopped": True}
                 out_rel = f"videos/{file_id}.mp4"
                 out_abs = os.path.join(VIDEOS_DIR, f"{file_id}.mp4")
-                if os.path.exists(out_abs) and os.path.getsize(out_abs) > 0:
+                # 「已完成」必须是结构完整的 mp4：历史上留下的残缺文件会被这里认出来并重下。
+                if _looks_like_complete_mp4(out_abs):
                     _record_saved(conn, msg_id, kind, out_rel)
                     skipped += 1
                     continue
+                if os.path.exists(out_abs):
+                    log.append(f"    [!] {file_id} 已有的文件不完整，重新下载")
                 if not url:
                     fail += 1
                     last_error = f"{file_id}: no URL from resolver"
@@ -403,8 +406,9 @@ async def save_cenc_jobs(page, jobs, *, conn=None, progress_cb=None,
                     fail += 1
                     last_error = f"{file_id}: {e}"
                     log.append(f"    [-] {last_error}")
-                    if kind == "live":
-                        media_retry.note_failure(conn, msg_id, kind, exc=e)
+                    # 普通视频失败也要记：否则每一轮补下载都重新去要地址、重下一遍，
+                    # 没有退避也没有上限（地址过期的视频会一直白跑）。
+                    media_retry.note_failure(conn, msg_id, kind, exc=e)
                 if progress_cb:
                     progress_cb({
                         "ok": ok, "fail": fail, "skipped": skipped,
@@ -417,15 +421,57 @@ async def save_cenc_jobs(page, jobs, *, conn=None, progress_cb=None,
     return {"total": total, "ok": ok, "fail": fail, "skipped": skipped, "log": log}
 
 
+def _looks_like_complete_mp4(path: str) -> bool:
+    """文件是不是一个**完整**的 mp4：文件头有 ftyp，顶层有 moov。
+
+    只看「文件在不在、大小是不是大于 0」是不够的：下载/解密中途被打断（进程被杀、磁盘满、
+    Ctrl-C）会留下一个截断的文件，而那种文件照样「存在且非空」，于是被当成已完成写进
+    数据库，以后每一轮都跳过它 —— 用户拿到的是一个打不开的视频，而且永远不会被重下。
+    """
+    try:
+        size = os.path.getsize(path)
+        if size < 1024:
+            return False
+        with open(path, "rb") as handle:
+            if handle.read(8)[4:8] != b"ftyp":
+                return False
+            # moov 可能在文件头（faststart）也可能在文件尾：两头各看一眼，再扫一遍顶层 box。
+            head = handle.read(min(size - 8, 4 * 1024 * 1024))
+            if b"moov" in head:
+                return True
+            tail_size = min(size, 4 * 1024 * 1024)
+            handle.seek(size - tail_size)
+            return b"moov" in handle.read(tail_size)
+    except OSError:
+        return False
+
+
 def _process_one(enc_bytes: bytes, skey_hex: str, out_path: str) -> int:
-    """Decrypt + save (with moov-at-front faststart). Returns size on disk."""
+    """Decrypt + save (with moov-at-front faststart). Returns size on disk.
+
+    先写临时文件、做完 faststart 再改名成正式文件：中途被打断时正式文件名下不会留下
+    一个残缺文件（那样会被下一轮当成「已下载」跳过）。
+    """
     if len(enc_bytes) < 1024 or enc_bytes[4:8] != b'ftyp':
         raise ValueError(f"bad mp4 ({len(enc_bytes)}B magic={enc_bytes[:8].hex()})")
     plain = decrypt_cenc_mp4(enc_bytes, skey_hex)
-    with open(out_path, "wb") as f:
-        f.write(plain)
-    # In-place CENC decrypt preserves the unfaststart layout; remux to put moov first.
-    _faststart_mp4(out_path)
+    part_path = out_path + ".part"
+    try:
+        with open(part_path, "wb") as f:
+            f.write(plain)
+            f.flush()
+            os.fsync(f.fileno())
+        # In-place CENC decrypt preserves the unfaststart layout; remux to put moov first.
+        _faststart_mp4(part_path)
+        if not _looks_like_complete_mp4(part_path):
+            raise ValueError("解密结果不是一个完整的 mp4（缺 moov）")
+        os.replace(part_path, out_path)
+    except BaseException:
+        try:
+            os.remove(part_path)
+        except OSError:
+            pass
+        raise
     return os.path.getsize(out_path)
 
 

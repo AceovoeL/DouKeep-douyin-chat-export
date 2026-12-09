@@ -2,9 +2,18 @@
 DIR="$(cd "$(dirname "$0")" && pwd)"
 PID_FILE="$DIR/.server.pid"
 
-if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-  echo "服务已在运行 (PID $(cat "$PID_FILE"))，请先运行 stop.sh"
-  exit 1
+# 进程号会被系统回收再分给别的程序：.server.pid 里那个号还活着，不等于我们的服务还在跑。
+# 所以先核对那个进程的命令行里有没有本项目的后端，对不上就当 PID 文件过期、删掉继续启动。
+if [ -f "$PID_FILE" ]; then
+  OLD_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
+  if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+    if tr '\0' ' ' < "/proc/$OLD_PID/cmdline" 2>/dev/null | grep -q "backend.main:app"; then
+      echo "服务已在运行 (PID $OLD_PID)，请先运行 stop.sh"
+      exit 1
+    fi
+    echo "PID 文件里的 $OLD_PID 已经不是本项目的服务（进程号被别的程序占用了），忽略它"
+  fi
+  rm -f "$PID_FILE"
 fi
 
 # Playwright 的浏览器内核（采集 / 导入 Cookie / 聊天长图要用）：缺了自动补，

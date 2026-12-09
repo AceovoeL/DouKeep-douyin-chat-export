@@ -308,9 +308,13 @@ def _check_pip() -> dict:
                      detail=detail, detail_en=detail_en, hint=hint, hint_en=hint_en,
                      name_en="pip", requirement_en=requirement_en)
     version = semver(result[1])
-    return _item("pip", "pip 包管理器", True, bool(version), requirement,
+    # 按文案写的真实下限判断（>= 20.0）。以前只要「能解析出版本号」就算通过，
+    # pip 19.x 也会显示通过，和文案承诺的不一样。
+    return _item("pip", "pip 包管理器", True, bool(version and version >= (20, 0)), requirement,
                  result[1], path=sys.executable,
                  detail=detail, detail_en=detail_en,
+                 hint="" if version and version >= (20, 0) else "pip 版本过低，请执行 python -m pip install --upgrade pip",
+                 hint_en="" if version and version >= (20, 0) else "pip is too old — run python -m pip install --upgrade pip",
                  name_en="pip", requirement_en=requirement_en)
 
 
@@ -405,9 +409,12 @@ def _check_git() -> dict:
                              "https://git-scm.com/download/win to update via git pull instead",
                      name_en="Git", requirement_en=requirement_en)
     version = semver(result[1])
-    return _item("git", "Git", False, bool(version and version[0] >= 2),
+    git_ok = bool(version and version >= (2, 20))
+    return _item("git", "Git", False, git_ok,
                  requirement, result[1], path=git,
                  detail=detail, detail_en=detail_en,
+                 hint="" if git_ok else "Git 版本偏低（需要 2.20 以上），请到 https://git-scm.com/download/win 升级",
+                 hint_en="" if git_ok else "Git is too old (needs 2.20+); upgrade from https://git-scm.com/download/win",
                  name_en="Git", requirement_en=requirement_en)
 
 

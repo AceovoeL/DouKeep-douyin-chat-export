@@ -70,7 +70,7 @@ import time
 from collections.abc import Mapping
 from urllib.parse import unquote
 
-from common import config, paths
+from common import config, paths, passwords
 
 #: 记住「这台设备已经过了访问密码」用的 Cookie 名字
 COOKIE_NAME = "access_token"
@@ -315,17 +315,29 @@ def open_to_outsiders() -> bool:
 
 
 def hash_password(password: str) -> str:
-    return hashlib.sha256(password.encode("utf-8")).hexdigest()
+    """生成访问密码的哈希（带随机盐的 PBKDF2，见 common/passwords.py）。"""
+    return passwords.hash_password(password)
 
 
 def verify_password(password: str) -> bool:
     """输入访问密码后校验（没有设置密码时一律 False）。"""
-    import hmac
-
     stored = password_hash()
     if not stored:
         return False
-    return hmac.compare_digest(hash_password(password), stored)
+    if not passwords.verify(password, stored):
+        return False
+    if passwords.needs_rehash(stored):
+        # 明文只在输对的这一刻有：趁机把旧格式（无盐 sha256）换成新格式。
+        _rehash_stored(password)
+    return True
+
+
+def _rehash_stored(password: str) -> None:
+    """把配置里的旧格式哈希换成新格式；写不进去就算了（下次输密码再试）。"""
+    try:
+        update_config(lambda cfg: cfg.__setitem__("lan_password_hash", passwords.hash_password(password)))
+    except OSError as exc:
+        print(f"[!] 升级访问密码哈希失败（{exc}），下次输密码再试")
 
 
 def set_password(password: str) -> bool:
@@ -697,12 +709,16 @@ def parse_cookie(raw: str | None) -> tuple[str, str] | None:
     return device_id, token
 
 
-def trusted_device_id(raw: str | None, scope: str = SCOPE_ACCESS) -> str | None:
+def trusted_device_id(raw: str | None, scope: str = SCOPE_ACCESS,
+                       user_agent: str | None = None) -> str | None:
     """这个 Cookie 对应哪台被信任的设备；不信任（或已被移除）时返回 None。
 
     只有两边都对得上才算数：设备 id 在列表里，并且 Cookie 里的 token 的 sha256
     跟存下来的那份一致。所以用户在面板上点「不信任」之后，那台设备手上的 Cookie
     立刻失效，不用等它过期。
+
+    `user_agent` 传了的话还要跟登记时的浏览器指纹一致：Cookie 本身只是个可以整个拷走
+    的字符串，拷到别的机器上不该还能用。老记录没有指纹可比时照旧放行。
     """
     import hmac
 
@@ -716,14 +732,22 @@ def trusted_device_id(raw: str | None, scope: str = SCOPE_ACCESS) -> str | None:
         if str(device.get("id") or "") != device_id:
             continue
         stored = str(device.get("token_hash") or "")
-        if stored and hmac.compare_digest(stored, presented):
-            return device_id
-        return None
+        if not (stored and hmac.compare_digest(stored, presented)):
+            return None
+        # Cookie 被拷到别的机器 / 别的浏览器上：指纹对不上就不认。老记录里没有
+        # ua_hash（升级前写的），那就没法比，照旧放行 —— 不能因为升级把主人自己的
+        # 手机踢下线。
+        recorded = str(device.get("ua_hash") or "")
+        if recorded and user_agent is not None and not hmac.compare_digest(
+                recorded, _ua_fingerprint(user_agent)):
+            return None
+        return device_id
     return None
 
 
-def is_trusted(raw: str | None, scope: str = SCOPE_ACCESS) -> bool:
-    return trusted_device_id(raw, scope) is not None
+def is_trusted(raw: str | None, scope: str = SCOPE_ACCESS,
+               user_agent: str | None = None) -> bool:
+    return trusted_device_id(raw, scope, user_agent) is not None
 
 
 def device_name(user_agent: str | None, ip: str = "") -> str:

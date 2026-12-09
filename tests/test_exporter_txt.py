@@ -384,7 +384,10 @@ def test_txt_filename_and_panel_bundle(temp_db, tmp_path, monkeypatch):
     control_panel._do_export("txt", "", ["会话一", "会话二"])
 
     assert control_panel._export_state["status"] == "completed"
-    with zipfile.ZipFile(tmp_path / "export.zip") as archive:
+    # 压缩包名带时间戳（两种导出不再共用 data/export.zip），从状态里拿实际文件名
+    bundle = control_panel._export_state["file_path"]
+    assert bundle.startswith("export_") and bundle.endswith(".zip")
+    with zipfile.ZipFile(tmp_path / bundle) as archive:
         names = archive.namelist()
         assert len(names) == 2 and all(name.endswith(".txt") for name in names)
         assert archive.read(names[0]).decode("utf-8").strip() == "[我]一"

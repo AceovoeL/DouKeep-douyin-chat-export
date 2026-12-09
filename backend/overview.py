@@ -145,7 +145,12 @@ def _video_kind(raw_data, msg_type=None) -> str | None:
     只看 msg_type 会把普通视频算成 0（老数据落成了别的类型），所以这里读
     载荷里的 video / live_photo_video 密钥；msg_type=5 但没载荷的极老数据
     才按类型兜底成普通视频。
+
+    `raw_data` 也可以直接传 :func:`_video_kind_from_parts` 那样的片段字典
+    （SQL 里用 json_extract 抽好的几个键），省得把整包 JSON 再解析一遍。
     """
+    if isinstance(raw_data, dict):
+        return _video_kind_from_parts(raw_data, msg_type)
     try:
         root = json.loads(raw_data) if raw_data else {}
         cj = json.loads(root.get("content_json") or "{}") if isinstance(root, dict) else {}
@@ -156,6 +161,22 @@ def _video_kind(raw_data, msg_type=None) -> str | None:
     if cenc_video(cj):
         return "video"
     if live_photo_cenc(cj):
+        return "live"
+    if msg_type == 5:
+        return "video"
+    return None
+
+
+def _video_kind_from_parts(parts: dict, msg_type=None) -> str | None:
+    """用 SQL 里 json_extract 抽好的片段判断（和 _video_kind 同一套口径）。
+
+    片段只有判断要用的几个键：video / live_photo_video 各自的 tkey、skey，以及 vid。
+    """
+    video_tkey, video_skey = parts.get("video_tkey"), parts.get("video_skey")
+    if video_tkey and video_skey:
+        return "video"
+    live_tkey, live_skey = parts.get("live_tkey"), parts.get("live_skey")
+    if live_tkey and live_skey:
         return "live"
     if msg_type == 5:
         return "video"
@@ -209,9 +230,27 @@ def _read_stats() -> dict:
         ).fetchall()
         # 视频 / 实况图不能只看 msg_type：普通视频在库里可能落成 0/1/4 类型，
         # 必须按载荷里的 video / live_photo_video 密钥判断（与下载端同一套规则）。
+        # 只取判断「是不是视频 / 实况图」真正需要的那几个 JSON 片段，不整包拉 raw_data：
+        # 大库里 raw_data 一条平均 1.8KB，把命中行的整包读进内存就是几百 MB，一个请求
+        # 能把服务卡死。行的筛选口径不变（msg_type=5 或载荷里带 tkey），只是取出来的
+        # 不再是整包，而是 SQL 里现抽好的几个键。
+        #
+        # content_json 在 raw_data 里是「JSON 字符串套 JSON 字符串」，所以先取出来、确认
+        # 它本身是合法 JSON，再往里取 video / live_photo_video 的 tkey、skey。
         video_rows = conn.execute(
-            "SELECT msg_type, raw_data, media_local_path, live_video_path "
-            "FROM messages WHERE msg_type = 5 OR raw_data LIKE '%tkey%'"
+            """SELECT msg_type, media_local_path, live_video_path,
+                      json_extract(content, '$.video.tkey') AS video_tkey,
+                      json_extract(content, '$.video.skey') AS video_skey,
+                      json_extract(content, '$.live_photo_video.tkey') AS live_tkey,
+                      json_extract(content, '$.live_photo_video.skey') AS live_skey
+               FROM (
+                    SELECT msg_type, media_local_path, live_video_path,
+                           CASE WHEN json_valid(raw_data)
+                                 AND json_valid(json_extract(raw_data, '$.content_json'))
+                                THEN json_extract(raw_data, '$.content_json') END AS content
+                    FROM messages
+                    WHERE msg_type = 5 OR raw_data LIKE '%tkey%'
+               )"""
         ).fetchall()
         voice_rows = conn.execute(
             "SELECT status, COUNT(*) FROM voice_transcriptions GROUP BY status"
@@ -241,7 +280,7 @@ def _read_stats() -> dict:
 
     video_total = video_saved = live_total = live_saved = 0
     for item in video_rows:
-        kind = _video_kind(item["raw_data"], item["msg_type"])
+        kind = _video_kind(dict(item), item["msg_type"])
         if kind == "video":
             video_total += 1
             if str(item["media_local_path"] or "").lower().endswith(".mp4"):

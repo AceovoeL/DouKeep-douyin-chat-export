@@ -60,29 +60,34 @@
       <button class="conv-retry" @click="fetchConversations(searchQuery)">重试</button>
     </div>
 
-    <!-- Custom confirm modal -->
-    <Transition name="modal">
-      <div v-if="pendingDelete" class="modal-backdrop" @click.self="cancelDelete">
-        <div class="modal-box">
-          <div class="modal-title">删除会话</div>
-          <div class="modal-body">
-            确定删除会话「<strong>{{ pendingDelete.name || '未命名' }}</strong>」的所有数据？
-            <div class="modal-sub">
-              共 {{ rawCount(pendingDelete) }} 条原始记录<template
-                v-if="rawCount(pendingDelete) !== shownCount(pendingDelete)"
-              >（实际显示 {{ shownCount(pendingDelete) }} 条）</template>，此操作不可恢复。
+    <!-- 删除确认弹窗：挂到 body 上，别留在侧边栏里。
+         .conv-list 自己带 backdrop-filter（磨砂）和收放动画的 will-change: transform，
+         这两样都会给 position: fixed 造一个「包含块」，弹窗留在这里时 inset: 0 就只
+         铺满侧边栏，遮罩变窄、卡片被挤到左边的窄条里（看着像错位）。 -->
+    <Teleport to="body">
+      <Transition name="modal">
+        <div v-if="pendingDelete" class="modal-backdrop" @click.self="cancelDelete">
+          <div class="modal-box">
+            <div class="modal-title">删除会话</div>
+            <div class="modal-body">
+              确定删除会话「<strong>{{ pendingDelete.name || '未命名' }}</strong>」的所有数据？
+              <div class="modal-sub">
+                共 {{ rawCount(pendingDelete) }} 条原始记录<template
+                  v-if="rawCount(pendingDelete) !== shownCount(pendingDelete)"
+                >（实际显示 {{ shownCount(pendingDelete) }} 条）</template>，此操作不可恢复。
+              </div>
+            </div>
+            <div class="modal-actions">
+              <button class="btn btn-cancel" @click="cancelDelete" :disabled="deleting">取消</button>
+              <button class="btn btn-danger" @click="confirmDelete" :disabled="deleting">
+                <span v-if="deleting" class="ui-spinner"></span>
+                {{ deleting ? '删除中' : '删除' }}
+              </button>
             </div>
           </div>
-          <div class="modal-actions">
-            <button class="btn btn-cancel" @click="cancelDelete" :disabled="deleting">取消</button>
-            <button class="btn btn-danger" @click="confirmDelete" :disabled="deleting">
-              <span v-if="deleting" class="ui-spinner"></span>
-              {{ deleting ? '删除中' : '删除' }}
-            </button>
-          </div>
         </div>
-      </div>
-    </Transition>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 
@@ -179,6 +184,10 @@ async function confirmDelete() {
       return
     }
     conversations.value = conversations.value.filter(c => c.conv_id !== conv.conv_id)
+    // 作废还在路上的列表请求：它们回来时会把刚删掉的会话又带上（「复活」）。
+    // 没人再等它们了，转圈也一并收掉。
+    fetchId++
+    loading.value = false
     emit('deleted', conv.conv_id)
     pendingDelete.value = null
   } catch (e) {
@@ -198,6 +207,8 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   height: 100%;
+  /* 外层收放时按这个宽度裁切：列表不跟着变窄，收起的动画才像整块抽走 */
+  width: var(--conv-list-width, 100%);
   /* 半透明磨砂：背后那层淡淡的主题色会透出来，跟工具栏是一套材料 */
   background:
     linear-gradient(133deg, color-mix(in srgb, #ffffff 10%, transparent) 0%, transparent 40%),
@@ -425,26 +436,30 @@ onMounted(() => {
   transition: transform var(--dur-base) var(--ease-out);
 }
 
-/* Confirm modal */
+/* Confirm modal：和全站浮层共用一套毛玻璃材料（--glass-* 见 style.css） */
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: color-mix(in srgb, #05060a 62%, transparent);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
+  background: var(--mask-strong);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  backdrop-filter: blur(18px) saturate(1.3);
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 20px;
   z-index: 2000;
 }
 
 .modal-box {
-  background: var(--bg-secondary);
-  border: 1px solid transparent;
-  border-radius: 16px;
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  color: var(--text-primary);
+  border: 1px solid var(--glass-ring);
+  border-radius: 18px;
   min-width: 320px;
   max-width: 90vw;
-  box-shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.65);
+  box-shadow: var(--glass-shadow), var(--glass-sheen);
   overflow: hidden;
 }
 
@@ -468,7 +483,7 @@ onMounted(() => {
   font-size: 16px;
   font-weight: 600;
   color: var(--text-primary);
-  border-bottom: 1px solid var(--border-color);
+  border-bottom: 1px solid var(--glass-ring);
 }
 
 .modal-body {
@@ -499,8 +514,8 @@ onMounted(() => {
   justify-content: center;
   gap: 6px;
   padding: 8px 18px;
-  border: none;
-  border-radius: 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
@@ -513,19 +528,21 @@ onMounted(() => {
   opacity: 0.6;
   cursor: not-allowed;
 }
+/* 按钮不再用实心底 + 硬边框：半透明的一层，压在毛玻璃上才像同一种材料 */
 .btn-cancel {
-  background: var(--bg-tertiary);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   color: var(--text-primary);
 }
 .btn-cancel:hover:not(:disabled) {
-  filter: brightness(1.15);
+  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
 }
 .btn-danger {
-  background: #e53935;
+  background: linear-gradient(180deg, #f0505b, #dc3b46);
   color: #fff;
+  box-shadow: 0 8px 18px -10px rgba(220, 59, 70, 0.9);
 }
 .btn-danger:hover:not(:disabled) {
-  background: #c62828;
+  background: linear-gradient(180deg, #f6636d, #e2434e);
 }
 
 /* ── 手机：抽屉里一行行拉开一点，手指点得准，也不会误碰 ──

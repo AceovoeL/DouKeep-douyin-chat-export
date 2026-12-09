@@ -298,7 +298,10 @@ def test_panel_batch_export_keeps_sanitized_filename_collisions(
     control_panel._do_export("jsonl", "", ["a/b", "a:b"])
 
     assert control_panel._export_state["status"] == "completed"
-    with zipfile.ZipFile(tmp_path / "export.zip") as archive:
+    # 压缩包名带时间戳（两种导出不再共用 data/export.zip），从状态里拿实际文件名
+    bundle = control_panel._export_state["file_path"]
+    assert bundle.startswith("export_") and bundle.endswith(".zip")
+    with zipfile.ZipFile(tmp_path / bundle) as archive:
         names = archive.namelist()
     assert len(names) == 2
     assert len(set(names)) == 2

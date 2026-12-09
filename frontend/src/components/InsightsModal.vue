@@ -279,8 +279,8 @@ const fmtCount = (n) => (n >= 10000 ? (n / 10000).toFixed(1) + '万' : String(n 
 </template>
 
 <style scoped>
-.insights-mask { position: fixed; inset: 0; background: color-mix(in srgb, #05060a 46%, transparent); -webkit-backdrop-filter: blur(14px) saturate(1.15); backdrop-filter: blur(14px) saturate(1.15); display: flex; align-items: center; justify-content: center; z-index: 300; padding: 16px; }
-.insights-modal { background: linear-gradient(158deg, color-mix(in srgb, var(--bg-secondary) 90%, transparent), color-mix(in srgb, var(--bg-secondary) 70%, transparent)); -webkit-backdrop-filter: blur(28px) saturate(1.4); backdrop-filter: blur(28px) saturate(1.4); color: var(--text-primary); border: 1px solid color-mix(in srgb, var(--text-primary) 13%, transparent); border-radius: 18px; max-width: 720px; width: 100%; max-height: 88vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 34px 80px -34px rgba(0,0,0,.75), inset 0 1px 0 color-mix(in srgb, var(--text-primary) 10%, transparent); }
+.insights-mask { position: fixed; inset: 0; background: var(--mask-strong); -webkit-backdrop-filter: blur(18px) saturate(1.3); backdrop-filter: blur(18px) saturate(1.3); display: flex; align-items: center; justify-content: center; z-index: 300; padding: 16px; }
+.insights-modal { background: var(--glass-bg); -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate)); backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate)); color: var(--text-primary); border: 1px solid var(--glass-ring); border-radius: 18px; max-width: 720px; width: 100%; max-height: 88vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: var(--glass-shadow), var(--glass-sheen); }
 .insights-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--border-soft); }
 .insights-head h2 { font-size: 16px; font-weight: 600; letter-spacing: .01em; }
 .insights-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 10px 20px; border-bottom: 1px solid var(--border-soft); font-size: 12px; color: var(--text-secondary); }
@@ -290,7 +290,8 @@ const fmtCount = (n) => (n >= 10000 ? (n / 10000).toFixed(1) + '万' : String(n 
 .insights-close { border: none; background: none; font-size: 16px; cursor: pointer; color: inherit; opacity: .6; padding: 4px 8px; border-radius: 8px; transition: opacity var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out); }
 .insights-close:hover { opacity: 1; background: var(--surface-soft); }
 .insights-status { padding: 40px 20px; text-align: center; color: var(--text-muted); font-size: 14px; }
-.insights-retry { margin-left: 8px; border: 1px solid var(--border-soft); background: none; color: inherit; border-radius: 999px; padding: 2px 12px; cursor: pointer; }
+.insights-retry { margin-left: 8px; border: 1px solid var(--glass-ring); background: color-mix(in srgb, var(--text-primary) 6%, transparent); color: inherit; border-radius: 999px; padding: 3px 14px; cursor: pointer; transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out); }
+.insights-retry:hover { background: color-mix(in srgb, var(--text-primary) 12%, transparent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .insights-body { overflow-y: auto; padding: 6px 20px 20px; }
 /* 测量内容自然高度时用：把各分区的上外边距算进来，避免量少一截 */
 .insights-body-inner { display: flow-root; }
@@ -298,7 +299,7 @@ const fmtCount = (n) => (n >= 10000 ? (n / 10000).toFixed(1) + '万' : String(n 
 .insights-section h3 { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 10px; }
 .insights-note { font-size: 12px; color: var(--text-muted); margin-top: 8px; line-height: 1.6; }
 .friend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
-.friend-item { background: var(--surface-soft); border: 1px solid var(--border-soft); border-radius: 12px; padding: 14px 10px; text-align: center; display: flex; flex-direction: column; gap: 5px; }
+.friend-item { background: var(--surface-soft); border: 1px solid transparent; border-radius: 12px; padding: 14px 10px; text-align: center; display: flex; flex-direction: column; gap: 5px; }
 .friend-num { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .friend-label { font-size: 12px; color: var(--text-muted); }
 .heat-summary { font-size: 13px; color: var(--text-secondary); margin-bottom: 10px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -316,7 +317,7 @@ const fmtCount = (n) => (n >= 10000 ? (n / 10000).toFixed(1) + '万' : String(n 
 .rank-bar { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #fff)); border-radius: 999px; }
 .rank-val { font-size: 12px; color: var(--text-muted); flex: none; width: 110px; text-align: right; font-variant-numeric: tabular-nums; }
 .emoji-list { display: flex; flex-wrap: wrap; gap: 10px; }
-.emoji-item { display: flex; align-items: center; gap: 6px; background: var(--surface-soft); border: 1px solid var(--border-soft); border-radius: 12px; padding: 6px 11px; }
+.emoji-item { display: flex; align-items: center; gap: 6px; background: var(--surface-soft); border: 1px solid transparent; border-radius: 12px; padding: 6px 11px; }
 .emoji-img { width: 28px; height: 28px; }
 .emoji-count { font-size: 12px; color: var(--text-muted); }
 .kw-list { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

@@ -94,18 +94,52 @@ def display_count_pending():
 
 
 def _display_stamp(conversation):
-    """这份缓存对应的数据版本：库文件、条数、最后时间、以及库里的 display_count。
+    """这份缓存对应的数据版本：库文件、条数、最后时间、以及两列「显示条数」。
 
-    抓取器刷新统计时会把后三样一起改（display_count 置 NULL），所以任何一次
-    数据变动都会让旧缓存对不上号，不会读到过期的条数。库文件也进签名，是为了
-    别让「换了一个库」（测试、导入数据后切换）读到上一个库的条数。
+    抓取器刷新统计时会把后几样一起改（两列都置 NULL），所以任何一次数据变动都会让
+    旧缓存对不上号，不会读到过期的条数。库文件也进签名，是为了别让「换了一个库」
+    （测试、导入数据后切换）读到上一个库的条数。
     """
     return (
         DB_PATH,
         conversation.get("message_count"),
         conversation.get("last_message_time"),
         conversation.get("display_count"),
+        conversation.get("display_count_computed"),
     )
+
+
+def _stored_computed(conversation) -> int | None:
+    """库里存着的「阅读端算好的条数」；旧库还没有这一列时返回 None（= 还没算过）。"""
+    try:
+        value = conversation.get("display_count_computed")
+    except (AttributeError, IndexError):
+        return None
+    return None if value is None else int(value)
+
+
+def _write_computed_count(conv_id, value, message_count, last_message_time) -> bool:
+    """把算好的显示条数写进**新列** display_count_computed（绝不碰 display_count）。
+
+    带上算的时候记下的条数和最后时间做条件：期间采集端又抓了一批，这两样就变了，
+    UPDATE 影响 0 行，这次的结果作废（下次再算）。写不进去只记日志 —— 读端还有内存
+    缓存兜着，不该因为一次写库失败让请求报错。
+    """
+    try:
+        conn = get_db()
+        try:
+            cur = conn.execute(
+                """UPDATE conversations SET display_count_computed = ?
+                   WHERE conv_id = ? AND message_count IS ? AND last_message_time IS ?""",
+                (int(value), conv_id, message_count, last_message_time),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+    except Exception as exc:                      # noqa: BLE001 —— 写回失败不影响读
+        print(f"[!] 写回显示条数失败（{conv_id}）：{exc}")
+        return False
 
 
 def _count_display_rows(conn, conv_id):
@@ -117,10 +151,10 @@ def _count_display_rows(conn, conv_id):
 
 
 def _warm_display_count(conv_id, db_path=None, generation=None):
-    """在后台线程里把某个会话的显示条数算好，塞进内存缓存。
+    """在后台线程里把某个会话的显示条数算好，塞进内存缓存并写回新列。
 
-    只写内存，**不写库**：这个函数不该因为抓取器正占着数据库而失败，也不该
-    在阅读端留下写操作。算完就退出，下一份数据变动会换一个缓存键。
+    写的是 display_count_computed 这一列（采集端维护的 display_count 不动），而且带
+    条件写：算完之后数据又变了就写不进去。写库失败只记日志，不影响任何请求。
 
     ``db_path`` / ``generation`` 是排队那一刻的库文件和缓存代数：算的是当初那个
     库，而且只要中途清过缓存（换库、测试），这次的结果就作废。
@@ -147,8 +181,25 @@ def _warm_display_count(conv_id, db_path=None, generation=None):
             if generation is not None and generation != _display_generation:
                 return  # 中途清过缓存：这份结果不算数
             _display_cache[conv_id] = (_display_stamp(conversation), value)
+            # 值已经进缓存了，就先把这个会话从「还在后台算」里摘掉。
+            # 以前是等 worker 循环走到末尾才清，这段时间里 display_count_pending()
+            # 仍然报 1：界面会显示「正在计算」，测试里也表现为「算完了还说在算」。
+            _display_warming.discard(conv_id)
+        # 算好就落库（写的是新列 display_count_computed，display_count 原样不动）。
+        # 这样进程重启之后不用再把整个会话的 raw_data 读一遍。
+        _write_computed_count(
+            conv_id, value,
+            conversation.get("message_count"), conversation.get("last_message_time"),
+        )
     except Exception:  # noqa: BLE001 —— 预热失败不该影响任何请求
         pass
+    finally:
+        # 出错、缺行、换库这些提前 return 的路径也要把标记摘掉，否则这个会话会永远
+        # 停在「正在计算」里。只有「这次排队的代数仍然有效」时才清：清过缓存之后，
+        # 同一个会话可能已经被新的队列重新登记，不能替它清。
+        with _display_cache_lock:
+            if generation is None or generation == _display_generation:
+                _display_warming.discard(conv_id)
 
 
 def _display_worker_loop():
@@ -160,10 +211,9 @@ def _display_worker_loop():
                 _display_worker = None
                 return
             conv_id, db_path, generation = _display_queue.pop(0)
+        # 标记由 _warm_display_count 自己摘（成功时在缓存那一步、失败时在 finally），
+        # 这里再摘一次会把「刚被重新排队的同一个会话」误清掉。
         _warm_display_count(conv_id, db_path, generation)
-        with _display_cache_lock:
-            if generation == _display_generation:
-                _display_warming.discard(conv_id)
 
 
 def _start_warm(conv_id):
@@ -185,11 +235,14 @@ def resolve_display_count(conn, conversation, *, warm=False):
     """会话里「真正显示出来」的消息条数。
 
     取值顺序：
-      1. 库里的 ``conversations.display_count`` —— 抓取器算过就是它，最省事；
+      1. 库里阅读端算好的那一列 ``conversations.display_count_computed`` —— 算过就是它，
+         进程重启也不用重算，最省事；
       2. 内存缓存 —— 这次运行算过的（含后台预热算好的）；
       3. 都没有就现算。**小会话当场算准**（几百条只是一瞬间的事，测试和
          日常小库都靠这条）；只有大会话才退回「先给个估计值 + 后台算」
          （``warm=True`` 时），绝不在这条路径上同步读几百 MB 的 raw_data。
+
+    算出来的值只写 ``display_count_computed``，采集端那一列 ``display_count`` 从头到尾不碰。
 
     Args:
         warm: 允许大会话改为后台重算。列表接口传 True；只读单个会话的接口
@@ -199,7 +252,7 @@ def resolve_display_count(conn, conversation, *, warm=False):
         条数。只有「大会话 + ``warm=True`` + 还没算出来」这一种情况下，
         返回的是估计值（原始条数）。
     """
-    stored = conversation.get("display_count")
+    stored = _stored_computed(conversation)
     if stored is not None:
         with _display_cache_lock:
             _display_cache[conversation["conv_id"]] = (
@@ -225,6 +278,10 @@ def resolve_display_count(conn, conversation, *, warm=False):
         value = _count_display_rows(conn, conv_id)
         with _display_cache_lock:
             _display_cache[conv_id] = (stamp, value)
+        _write_computed_count(
+            conv_id, value,
+            conversation.get("message_count"), conversation.get("last_message_time"),
+        )
         return value
 
     if warm:
@@ -233,6 +290,49 @@ def resolve_display_count(conn, conversation, *, warm=False):
     # 大会话还没算出来：先按原始条数顶上（界面上是「N 条消息」，比显示 0 条
     # 更像话），后台算完的准确值会在下一次请求生效。
     return raw
+
+
+#: 「评论 + 引用的视频」要找的那张分享卡片：按会话 + 数据版本缓存「哪个 itemId 落在哪条
+#: 消息上」。不缓存的话，每渲染一条评论都要把整个会话的 raw_data 用 LIKE 扫一遍
+#: （一屏几十条就是几十次全扫，大群聊几百 MB），页面明显卡顿。
+_ref_index_cache: dict[str, tuple[tuple, dict[str, dict[int, str]]]] = {}
+_ref_index_lock = threading.Lock()
+
+
+def _referenced_video_candidates(conn, conv_id, item_id, row_count, last_ts):
+    """某个 itemId 对应的分享卡片消息：{seq: msg_id}（没有就是空字典）。
+
+    缓存键带条数和最后一条消息的时间：采集端一改数据，键就对不上，自动重算。
+    """
+    stamp = (DB_PATH, conv_id, row_count, last_ts)
+    with _ref_index_lock:
+        cached = _ref_index_cache.get(conv_id)
+        if cached and cached[0] == stamp:
+            return cached[1].get(item_id, {})
+
+    from .forwarded import content_json
+
+    index: dict[str, dict[int, str]] = {}
+    for candidate in conn.execute(
+        "SELECT * FROM messages WHERE conv_id=? AND raw_data LIKE '%itemId%'",
+        (conv_id,),
+    ):
+        message = dict(candidate)
+        cj = content_json(message)
+        key = str(cj.get("itemId") or "")
+        if not key or cj.get("related_share_video"):
+            continue
+        index.setdefault(key, {})[message["seq"]] = message["msg_id"]
+    with _ref_index_lock:
+        if len(_ref_index_cache) > 8:            # 最多留几个会话，别把内存占满
+            _ref_index_cache.clear()
+        _ref_index_cache[conv_id] = (stamp, index)
+    return index.get(item_id, {})
+
+
+def _message_by_id(conn, msg_id):
+    row = conn.execute("SELECT * FROM messages WHERE msg_id=?", (msg_id,)).fetchone()
+    return dict(row) if row else None
 
 
 def find_referenced_video(msg_id):
@@ -257,19 +357,14 @@ def find_referenced_video(msg_id):
         if not item_id.isdigit():
             return None
         bounds = conn.execute(
-            "SELECT MIN(seq) AS lo, MAX(seq) AS hi FROM messages WHERE conv_id=?",
+            "SELECT MIN(seq) AS lo, MAX(seq) AS hi, COUNT(*) AS n, MAX(timestamp) AS last_ts "
+            "FROM messages WHERE conv_id=?",
             (source["conv_id"],),
         ).fetchone()
-        candidates = {}
-        for candidate in conn.execute(
-            "SELECT * FROM messages WHERE conv_id=? AND raw_data LIKE ?",
-            (source["conv_id"], f"%{item_id}%"),
-        ):
-            message = dict(candidate)
-            cj = content_json(message)
-            if str(cj.get("itemId") or "") != item_id or cj.get("related_share_video"):
-                continue
-            candidates[message["seq"]] = message
+        # 候选来自按会话缓存好的索引（每份数据只扫一遍），不是每条消息都全表 LIKE 一遍。
+        candidates = _referenced_video_candidates(
+            conn, source["conv_id"], item_id, bounds["n"], bounds["last_ts"],
+        )
         if not candidates:
             return None
         seq = source["seq"]
@@ -280,11 +375,11 @@ def find_referenced_video(msg_id):
             back_start = seq - offset - step
             for candidate_seq in range(seq - offset - 1, back_start - 1, -1):
                 if candidate_seq in candidates:
-                    return candidates[candidate_seq]
+                    return _message_by_id(conn, candidates[candidate_seq])
             forward_start = seq + offset + 1
             for candidate_seq in range(forward_start, forward_start + step):
                 if candidate_seq in candidates:
-                    return candidates[candidate_seq]
+                    return _message_by_id(conn, candidates[candidate_seq])
             offset += step
             if back_start <= lo and forward_start + step > hi:
                 return None
@@ -296,22 +391,30 @@ def get_conversations(search=None, page=1, page_size=50):
     conn = get_db()
     offset = (page - 1) * page_size
 
+    # 搜索词里的 % _ \ 是 LIKE 的通配符 / 转义符：转掉再比，否则搜 "%" 会匹配全部会话、
+    # 搜 "a_b" 会匹配 "axb"（和 search_messages 里那套一样）。
+    pattern = None
     if search:
+        pattern = "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    # 排序必须带一个唯一的兜底字段：两条会话的 last_message_time 落在同一秒很常见
+    # （批量导入、统计写的是秒级 MAX），只按它排的话这两条的先后由 SQLite 自己定，
+    # 翻页时会看到重复的会话或者漏掉一个。
+    if pattern is not None:
         rows = conn.execute(
             """SELECT * FROM conversations
-               WHERE name LIKE ?
-               ORDER BY last_message_time DESC
+               WHERE name LIKE ? ESCAPE '\\'
+               ORDER BY last_message_time DESC, conv_id DESC
                LIMIT ? OFFSET ?""",
-            (f"%{search}%", page_size, offset),
+            (pattern, page_size, offset),
         ).fetchall()
         total = conn.execute(
-            "SELECT COUNT(*) FROM conversations WHERE name LIKE ?",
-            (f"%{search}%",),
+            "SELECT COUNT(*) FROM conversations WHERE name LIKE ? ESCAPE '\\'",
+            (pattern,),
         ).fetchone()[0]
     else:
         rows = conn.execute(
             """SELECT * FROM conversations
-               ORDER BY last_message_time DESC
+               ORDER BY last_message_time DESC, conv_id DESC
                LIMIT ? OFFSET ?""",
             (page_size, offset),
         ).fetchall()
@@ -336,8 +439,46 @@ def get_conversation(conv_id):
     return item
 
 
-def get_messages(conv_id, page_size=100, before_seq=None, after_seq=None):
+def _seq_of(conn, conv_id, msg_id):
+    """消息 ID → 它在库里的 seq；这条消息不在这个会话里时返回 None。"""
+    row = conn.execute(
+        "SELECT seq FROM messages WHERE conv_id = ? AND msg_id = ?", (conv_id, msg_id),
+    ).fetchone()
+    return None if row is None else row["seq"]
+
+
+def get_messages(conv_id, page_size=100, before_seq=None, after_seq=None,
+                 before_msg_id=None, after_msg_id=None, around_msg_id=None,
+                 around_offset=50):
+    """一页消息。
+
+    游标优先用消息 ID（before_msg_id / after_msg_id / around_msg_id）：采集端每次抓完
+    都会把整个会话的 seq 重排成 1..N，前端手里记着的 seq 随时会指向另一条消息，翻页
+    就会重复或者漏掉；msg_id 不会变，用它当锚点稳。seq 那一套照旧支持（老页面、老
+    脚本），传进来的 seq 当场按「此刻的编号」用。
+
+    锚点消息不在这个会话里时抛 LookupError，由调用方翻译成 404。
+    """
     conn = get_db()
+    if before_msg_id is not None:
+        before_seq = _seq_of(conn, conv_id, before_msg_id)
+        if before_seq is None:
+            conn.close()
+            raise LookupError(before_msg_id)
+    elif after_msg_id is not None:
+        after_seq = _seq_of(conn, conv_id, after_msg_id)
+        if after_seq is None:
+            conn.close()
+            raise LookupError(after_msg_id)
+        # 「比这条更新的」：锚点自己已经在列表里，所以从它后面那条开始（seq > 锚点）。
+    elif around_msg_id is not None:
+        anchor = _seq_of(conn, conv_id, around_msg_id)
+        if anchor is None:
+            conn.close()
+            raise LookupError(around_msg_id)
+        # around 的语义是「从锚点前 N 条开始、含锚点」：下面的条件是 seq > after_seq，
+        # 所以减一才是从第 N 条开始；clamp 到 -1 防止负数把最开头那条漏掉。
+        after_seq = max(-1, anchor - max(0, int(around_offset)) - 1)
     message_select = """SELECT m.*,
                               vt.text_result AS voice_transcription,
                               vt.status AS voice_transcription_status,
@@ -346,8 +487,9 @@ def get_messages(conv_id, page_size=100, before_seq=None, after_seq=None):
                        LEFT JOIN voice_transcriptions vt ON vt.msg_id = m.msg_id
                        WHERE m.conv_id = ?"""
 
-    if before_seq:
-        # 加载更早的消息（向上滚动时调用）
+    if before_seq is not None:
+        # 加载更早的消息（向上滚动时调用）。判断必须用 is not None：传 0 表示
+        # 「已经到最早了」，用真值判断会被当成「没传」，静默返回最新一页。
         rows = conn.execute(
             message_select + " AND m.seq < ? ORDER BY m.seq DESC LIMIT ?",
             (conv_id, before_seq, page_size),
@@ -406,11 +548,14 @@ def get_messages_by_date(conv_id, date_str, tz_hours=8, limit=5000):
 
     date_str: "YYYY-MM-DD"。limit 是防御性上限，正常单日消息量远低于它。
     """
-    offset_sec = int(tz_hours * 3600)
+    offset_sec = int(round(float(tz_hours) * 3600))
     conn = get_db()
+    # timestamp = 0 是「时间没解析出来」的空记录；不排除的话按日期查 1970-01-01
+    # 会把它们整批倒出来。
     rows = conn.execute(
         """SELECT * FROM messages
            WHERE conv_id = ?
+             AND timestamp > 0
              AND date(timestamp + ?, 'unixepoch') = ?
            ORDER BY seq ASC
            LIMIT ?""",
@@ -436,12 +581,13 @@ def get_messages_range(conv_id, start_seq, end_seq, limit=1000):
 
 def get_daily_stats(conv_id, tz_hours=8):
     """按自然日（tz_hours 时区）统计消息量：[{date, count}, ...] 升序。"""
-    offset_sec = int(tz_hours * 3600)
+    offset_sec = int(round(float(tz_hours) * 3600))
     conn = get_db()
+    # 同上：时间戳为 0 的空记录不该在统计图上凭空多出一根 1970 年的柱子。
     rows = conn.execute(
         """SELECT date(timestamp + ?, 'unixepoch') AS date, COUNT(*) AS count
            FROM messages
-           WHERE conv_id = ?
+           WHERE conv_id = ? AND timestamp > 0
            GROUP BY date
            ORDER BY date ASC""",
         (offset_sec, conv_id),
@@ -478,10 +624,13 @@ def get_senders(conv_id):
     for row in rows:
         if row.get("msg_id") in hidden:
             continue
-        uid = row.get("sender_uid")
+        # 系统通知类消息没有 sender_uid（库里是 None）：归一成空串，前端按字符串处理时
+        # 才不会拿到一个 null。
+        uid = row.get("sender_uid") or ""
         counts[uid] = counts.get(uid, 0) + 1
+    # 条数相同的发送者要有稳定的先后（否则每次重启「设置我」弹窗里的顺序都会变）。
     result = [{"sender_uid": uid, "msg_count": count}
-              for uid, count in sorted(counts.items(), key=lambda kv: -kv[1])]
+              for uid, count in sorted(counts.items(), key=lambda kv: (-kv[1], str(kv[0])))]
     if stamp is not None:
         with _display_cache_lock:
             _senders_cache[conv_id] = (stamp, result)
@@ -767,36 +916,56 @@ def get_stats():
 def delete_conversation_messages(conv_id):
     """Delete all messages for a conversation (keep the conversation row)."""
     conn = get_db()
-    conn.execute(
-        """DELETE FROM voice_transcriptions
-           WHERE msg_id IN (SELECT msg_id FROM messages WHERE conv_id = ?)""",
-        (conv_id,),
-    )
-    cur = conn.execute("DELETE FROM messages WHERE conv_id = ?", (conv_id,))
-    deleted = cur.rowcount
-    conn.execute(
-        """UPDATE conversations
-           SET message_count = 0, display_count = 0, last_message_time = 0
-           WHERE conv_id = ?""",
-        (conv_id,),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        conn.execute(
+            """DELETE FROM media_retry
+               WHERE msg_id IN (SELECT msg_id FROM messages WHERE conv_id = ?)""",
+            (conv_id,),
+        )
+        conn.execute(
+            """DELETE FROM voice_transcriptions
+               WHERE msg_id IN (SELECT msg_id FROM messages WHERE conv_id = ?)""",
+            (conv_id,),
+        )
+        conn.execute("DELETE FROM message_packets WHERE conv_id = ?", (conv_id,))
+        cur = conn.execute("DELETE FROM messages WHERE conv_id = ?", (conv_id,))
+        deleted = cur.rowcount
+        conn.execute(
+            """UPDATE conversations
+               SET message_count = 0, display_count = 0, display_count_computed = 0,
+                   last_message_time = 0
+               WHERE conv_id = ?""",
+            (conv_id,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
     return deleted
 
 
 def delete_conversation(conv_id):
     """Delete a conversation and all its messages."""
     conn = get_db()
-    conn.execute(
-        """DELETE FROM voice_transcriptions
-           WHERE msg_id IN (SELECT msg_id FROM messages WHERE conv_id = ?)""",
-        (conv_id,),
-    )
-    msg_cur = conn.execute("DELETE FROM messages WHERE conv_id = ?", (conv_id,))
-    msg_deleted = msg_cur.rowcount
-    conv_cur = conn.execute("DELETE FROM conversations WHERE conv_id = ?", (conv_id,))
-    conv_deleted = conv_cur.rowcount
-    conn.commit()
-    conn.close()
+    try:
+        # 附属表没有外键级联，得自己清：message_packets 存的是整包原始报文（体积最大），
+        # media_retry 是「待重试」清单 —— 不清的话它们会变成孤儿，库文件不会变小，
+        # 「还有 N 条待重试」也会对着已经不存在的消息报数。
+        conn.execute(
+            """DELETE FROM media_retry
+               WHERE msg_id IN (SELECT msg_id FROM messages WHERE conv_id = ?)""",
+            (conv_id,),
+        )
+        conn.execute(
+            """DELETE FROM voice_transcriptions
+               WHERE msg_id IN (SELECT msg_id FROM messages WHERE conv_id = ?)""",
+            (conv_id,),
+        )
+        conn.execute("DELETE FROM message_packets WHERE conv_id = ?", (conv_id,))
+        msg_cur = conn.execute("DELETE FROM messages WHERE conv_id = ?", (conv_id,))
+        msg_deleted = msg_cur.rowcount
+        conv_cur = conn.execute("DELETE FROM conversations WHERE conv_id = ?", (conv_id,))
+        conv_deleted = conv_cur.rowcount
+        conn.commit()
+    finally:
+        conn.close()                      # 中途出错也要关连接，否则句柄会一直漏
     return {"conversation_deleted": conv_deleted, "messages_deleted": msg_deleted}

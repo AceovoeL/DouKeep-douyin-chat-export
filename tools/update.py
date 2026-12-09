@@ -1,28 +1,19 @@
-"""一键更新：把代码换成最新 → 装 Python 依赖 → 构建前端。
+"""一键更新：下载最新代码包覆盖项目 → 装 Python 依赖 → 构建前端。
 
 由控制面板「关于 → 更新」在后台运行，输出被重定向到 config/logs/update.log，面板里直接
 显示这份日志。也可以手动执行：
 
-    python tools/update.py                # 安全模式：本地有真实改动时中止
-    python tools/update.py --allow-dirty  # 强行更新，交给 git 判断能否快进
-    python tools/update.py --archive      # 即使有 .git 也改用「下载代码包覆盖」
+    python tools/update.py
 
-代码有两套换法，看目录自己选：
+换代码只有一条路：**下载默认分支的代码包，解压后覆盖项目里的代码文件**。用本项目的人
+拿到的目录里没有 `.git`（ZIP 解压、或从别的电脑整体拷过来的），所以「靠 git 拉代码」
+那条路从来就用不上，留着只会多一种出错的方式。代码包从 GitHub 官方地址下载（公开仓库
+匿名就能下；只有把项目放回你自己的**私有仓库**时，才要先在面板「关于」页填那个只读
+Token，见 ``common/github_auth.py``），下载过程会**边下边报进度**，免得看着像卡死。
 
-* **有 git 的目录**（自己 clone 下来的）：``git pull --ff-only``，能先检查有没有
-  未提交的改动，也只会动有变化的部分。
-* **没有 git 的目录**（从别的电脑整体拷贝过来的副本、ZIP 解压出来的目录，或者这台
-  机器压根没装 git）：下载默认分支的代码包，解压后覆盖项目里的代码文件。下载**优先
-  走国内镜像**（GitHub 直连在国内经常超时、下一半断流），镜像全都连不上才回落到
-  GitHub 官方。这条路**不需要凭据** —— 本项目的仓库是公开的，匿名就能下。只有当项目
-  被放回你自己的**私有仓库**时，才要先在面板「关于」页填那个只读 Token（见
-  ``common/github_auth.py``）；真下不到时脚本会把该去哪儿填说清楚。下载过程会
-  **边下边报进度**（已下载多少 / 共多少 / 百分之几），免得看着像卡死。
-
-两套换法都只碰**仓库里的代码文件**：``data/``（聊天数据库、下载的媒体）、
-``config/``（面板设置、登录态、日志）、``venv/``、``frontend/node_modules/`` 都不在
-代码包里，不会被覆盖 —— 所以「只用来跑、不用来改」的第二台电脑可以不装 git，照样点
-按钮更新。
+覆盖时只碰**仓库里的代码文件**：``data/``（聊天数据库、下载的媒体）、``config/``
+（面板设置、登录态、日志）、``venv/``、``frontend/node_modules/`` 都不会被覆盖；
+被替换掉的旧文件会先备份到 ``config/update-backups/<时间戳>/``，覆盖中途出错时原样恢复。
 
 每一步失败都会立刻停下并返回非零退出码（GitHub Actions 的 CI 是独立的一层，
 这里只管把代码和构建产物换成最新）。
@@ -80,20 +71,13 @@ def run(args: list[str], *, cwd: str = REPO_ROOT, shell: bool = False,
     return proc.returncode
 
 
-def git(*args: str) -> subprocess.CompletedProcess:
-    """跑 git 并固定用 UTF-8 读输出（提交说明是中文，Windows 默认 GBK 会炸）。"""
-    return subprocess.run(
-        ["git", *args], cwd=REPO_ROOT,
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
-
-
 def fail(message: str, code: int = 1) -> int:
     print(f"[-] {message}", flush=True)
     return code
 
 
-#: 工作区有未提交改动时的退出码：面板靠它把提示换成「是否仍然更新」
+#: 老面板还在用的退出码（工作区有改动）。现在只有「下载代码包覆盖」一条路，脚本不会再
+#: 返回它；留着这个常量是为了面板那边的比较不会因为找不到名字而报错。
 EXIT_DIRTY = 2
 
 
@@ -120,49 +104,17 @@ def vite_available() -> bool:
     return any(os.path.exists(os.path.join(bin_dir, name)) for name in names)
 
 
-def changed_tracked_paths() -> list[str]:
-    """相对 HEAD 有真实改动的已跟踪文件。
-
-    Windows 上 core.autocrlf=true 时，LF 换行的文件即使内容没改也会出现在
-    ``git status`` 里。``git diff --ignore-cr-at-eol`` 只看真实内容差异，能把
-    这种纯换行噪音滤掉，避免把用户正常的 checkout 误判成「有未提交改动」。
-    """
-    paths: set[str] = set()
-    for args in (
-        ("diff", "--ignore-cr-at-eol", "--name-only"),
-        ("diff", "--cached", "--name-only"),
-    ):
-        result = git(*args)
-        if result.returncode != 0:
-            print(f"[!] git {' '.join(args)} 失败: {(result.stderr or '').strip()}", flush=True)
-            continue
-        paths.update(line.strip() for line in result.stdout.splitlines() if line.strip())
-    return sorted(paths)
-
-
-def untracked_paths() -> list[str]:
-    """新增但还没纳入 git 的文件（被 .gitignore 忽略的不算）。
-
-    这些文件通常不会被 git pull 覆盖（除非远端新增同名文件），所以只提示不拦截。
-    """
-    result = git("ls-files", "--others", "--exclude-standard")
-    if result.returncode != 0:
-        return []
-    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
-
-
-# ── 没有 git 时的第二套更新方式：下载代码包覆盖 ──────────────────────────────
+# ── 换代码：下载代码包覆盖 ───────────────────────────────────────────────────
 
 #: GitHub API 的仓库接口前缀
 GITHUB_API = "https://api.github.com"
 
-#: 代码包的国内镜像：把 GitHub 的下载地址原样拼在这些前缀后面即可，内容一模一样。
-#: 顺序按实测的回包速度排，谁先回得来就用谁；这些都不通才去 GitHub 官方
-#: （见 ``archive_candidates``）。只留能实测通的地址，连不上的挂在这里只会白等。
-ARCHIVE_MIRRORS = (
-    "https://gh-proxy.com/",
-    "https://ghproxy.net/",
-)
+#: 代码包**只从 GitHub 官方下载**（不再用第三方镜像）。
+#:
+#: 源码包没有官方公布的校验值，镜像给什么就只能信什么；以前唯一的检查是「开头两个字节
+#: 是 PK」，然后整棵树覆盖到项目根、更新完自动重启执行 —— 镜像被劫持就等于让别人在
+#: 你的电脑上跑代码。官方地址至少是原站。代价是国内直连慢时这一步会失败，可以手动下载。
+ARCHIVE_MIRRORS: tuple[str, ...] = ()
 
 #: 下载代码包的超时时间（秒）。代码包只有几 MB，是国内网络最容易卡的一步。
 DOWNLOAD_TIMEOUT = 180
@@ -196,22 +148,8 @@ def response_length(response) -> int:
     return value if value > 0 else 0
 
 
-def has_git_worktree() -> bool:
-    """目录里有没有 git 记录。
-
-    用 ``os.path.exists`` 而不是 ``isdir``：worktree / submodule 里 ``.git``
-    是一个文件（内容是 ``gitdir: ...``）。
-    """
-    return os.path.exists(os.path.join(REPO_ROOT, ".git"))
-
-
-def git_available() -> bool:
-    """本机有没有 git 命令（有 .git 却没装 git 时只能走下载那条路）。"""
-    return shutil.which("git") is not None
-
-
 def archive_source_url(slug: str, branch: str) -> str:
-    """GitHub 官方的分支代码包地址（会 302 到 codeload；镜像就是把它拼在自己后面）。"""
+    """GitHub 官方的分支代码包地址（会 302 到 codeload）。"""
     return f"https://github.com/{slug}/archive/refs/heads/{branch}.zip"
 
 
@@ -223,9 +161,8 @@ def api_archive_url(slug: str, branch: str) -> str:
 def archive_candidates(slug: str, branch: str, token: str) -> list[tuple[str, str, bool]]:
     """按尝试顺序给出 (名字, 地址, 能否带凭据)。
 
-    国内镜像排在 GitHub 官方前面：官方直连经常超时或者下一半断流，镜像只是把同一个
-    地址转一手，内容完全一样。最后一条是官方 API 的 zipball，只有它认凭据 ——
-    私有仓库靠它，公开仓库基本轮不到。
+    只有 GitHub 官方地址（源码包没有官方公布的校验值，第三方镜像给什么就只能信什么）。
+    最后一条是官方 API 的 zipball，只有它认凭据 —— 私有仓库靠它，公开仓库基本轮不到。
     """
     official = archive_source_url(slug, branch)
     sources = [(f"{prefix.split('//', 1)[-1].rstrip('/')} 镜像站", prefix + official, False)
@@ -240,8 +177,8 @@ def download_archive(url: str, token: str = "", label: str = "",
                      timeout: float = DOWNLOAD_TIMEOUT) -> bytes:
     """下载 ``url`` 上的代码包，返回 zip 的原始字节；``token`` 为空就是不认证地下载。
 
-    凭据只发给 api.github.com：镜像和 github.com 都是别人家的地址，把 Token 递过去
-    等于白送，所以只有调用方明确允许时才带（见 ``archive_candidates``）。
+    凭据只发给 api.github.com：github.com 是别人家的地址，把 Token 递过去等于白送，
+    所以只有调用方明确允许时才带（见 ``archive_candidates``）。
 
     **边下边报进度**：这一步在国内网络上可能耗掉半分钟以上，日志里一直没动静的话
     用户会以为卡死了。每读一块就更新「已下载多少 / 共多少（百分之几）」，
@@ -333,6 +270,7 @@ def extract_archive(data: bytes, dest: str) -> int:
     """
     root = os.path.abspath(dest)
     written = 0
+    total = 0
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         infos = archive.infolist()
         prefix = archive_prefix(infos)
@@ -346,6 +284,9 @@ def extract_archive(data: bytes, dest: str) -> int:
             target = os.path.abspath(os.path.join(root, *relative.split("/")))
             if target != root and not target.startswith(root + os.sep):
                 raise ValueError(f"代码包里有越界路径：{name}")
+            total += max(0, info.file_size)
+            if total > ARCHIVE_MAX_TOTAL_BYTES:
+                raise ValueError(f"代码包解压后超过 {ARCHIVE_MAX_TOTAL_BYTES // 1048576} MB，已放弃")
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with archive.open(info) as source, open(target, "wb") as handle:
                 shutil.copyfileobj(source, handle)
@@ -354,20 +295,56 @@ def extract_archive(data: bytes, dest: str) -> int:
     return written
 
 
-def merge_tree(source: str, target: str) -> int:
+#: 覆盖代码时永远不碰的目录（相对项目根）。它们是用户自己的东西：聊天记录、设置、
+#: 登录态、虚拟环境、前端依赖。代码包里本来也不该有它们，但这里不依赖那个假设。
+_MERGE_SKIP_DIRS = ("data", "config", "venv", ".git", "node_modules")
+
+#: 解压代码包的总字节上限：官方包只有几 MB，给到 200MB 既不会误伤正常包，
+#: 也能挡住「一个超大压缩包把磁盘写满」。
+ARCHIVE_MAX_TOTAL_BYTES = 200 * 1024 * 1024
+
+
+def merge_tree(source: str, target: str, backup_root: str | None = None) -> int:
     """把 ``source`` 整棵树覆盖到 ``target`` 上（同名文件直接覆盖），返回写入数。
 
     只覆盖不删除：远端删掉的老文件会留在本地（没有任何东西引用它，不影响运行）。
+
+    ``backup_root`` 给了的话，被覆盖前的原文件先拷到 ``backup_root`` 下的同名位置，
+    之后用 :func:`restore_tree` 原样恢复 —— 覆盖中途失败时项目不会停在「一半新一半旧」。
     """
     written = 0
-    for current, _dirs, files in os.walk(source):
+    for current, dirs, files in os.walk(source):
         relative = os.path.relpath(current, source)
+        parts = [] if relative == "." else relative.split(os.sep)
+        if any(part in _MERGE_SKIP_DIRS for part in parts):
+            dirs[:] = []
+            continue
+        directory = target if relative == "." else os.path.join(target, relative)
+        os.makedirs(directory, exist_ok=True)
+        for name in files:
+            source_path = os.path.join(current, name)
+            target_path = os.path.join(directory, name)
+            if backup_root:
+                backup_path = os.path.join(backup_root, relative, name)
+                if os.path.isfile(target_path):
+                    os.makedirs(os.path.dirname(backup_path), exist_ok=True)
+                    shutil.copy2(target_path, backup_path)
+            shutil.copy2(source_path, target_path)
+            written += 1
+    return written
+
+
+def restore_tree(backup_root: str, target: str) -> int:
+    """把 ``backup_root`` 里的文件原样拷回 ``target``；返回恢复的文件数。"""
+    restored = 0
+    for current, _dirs, files in os.walk(backup_root):
+        relative = os.path.relpath(current, backup_root)
         directory = target if relative == "." else os.path.join(target, relative)
         os.makedirs(directory, exist_ok=True)
         for name in files:
             shutil.copy2(os.path.join(current, name), os.path.join(directory, name))
-            written += 1
-    return written
+            restored += 1
+    return restored
 
 
 def version_on_disk() -> str:
@@ -434,14 +411,10 @@ def archive_auth_hint() -> str:
 
 
 def update_code_via_archive() -> int:
-    """没有 git（或指定了 --archive）时的更新：下载代码包 → 解压 → 覆盖。"""
-    step("改用「下载代码包覆盖」的方式更新代码")
-    if has_git_worktree():
-        print("[i] 本机找不到 git 命令（或指定了 --archive），没法用 git pull", flush=True)
-    else:
-        print("[i] 这个目录里没有 .git（多半是整体拷贝过来的副本），没法用 git pull", flush=True)
-    print("[i] 没有 git 就没法检查本地改动：项目里的代码文件会被换成最新版。"
-          "data/、config/、venv/、frontend/node_modules/ 不在代码包里，不会被覆盖。", flush=True)
+    """更新只有这一条路：下载代码包 → 解压 → 覆盖项目里的代码文件。"""
+    step("下载代码包覆盖项目里的代码文件")
+    print("[i] 项目里的代码文件会被换成最新版；data/、config/、venv/、"
+          "frontend/node_modules/ 不会被覆盖，被替换的旧文件会先备份一份。", flush=True)
 
     token = github_auth.load()
     slug = version.REPOSITORY_SLUG
@@ -460,70 +433,44 @@ def update_code_via_archive() -> int:
 
     step("解压并覆盖项目里的代码文件")
     staging = tempfile.mkdtemp(prefix="douyin-update-")
+    # 备份放在项目自己的 config/ 里（不在代码包里、不会被覆盖、用户找得到）。
+    backup_root = os.path.join(
+        REPO_ROOT, "config", "update-backups",
+        time.strftime("%Y%m%d-%H%M%S"),
+    )
+    merged = False
     try:
         unpacked = extract_archive(data, staging)
-        written = merge_tree(staging, REPO_ROOT)
+        os.makedirs(backup_root, exist_ok=True)
+        written = merge_tree(staging, REPO_ROOT, backup_root=backup_root)
+        merged = True
     except (zipfile.BadZipFile, OSError, ValueError) as exc:
+        if merged:
+            return fail(f"覆盖失败：{exc} —— 请重试，必要时手动下载最新代码")
+        return fail(f"解压失败：{exc} —— 请重试，必要时手动下载最新代码")
+    except Exception as exc:                       # noqa: BLE001 —— 覆盖到一半出错要回滚
+        try:
+            restored = restore_tree(backup_root, REPO_ROOT)
+            print(f"[!] 覆盖中途出错（{exc}），已把 {restored} 个文件恢复成更新前的样子", flush=True)
+        except OSError as restore_exc:
+            print(f"[!] 恢复失败（{restore_exc}），更新前的文件在 {backup_root}", flush=True)
         return fail(f"解压或覆盖失败：{exc} —— 请重试，必要时手动下载最新代码")
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     print(f"[i] 代码包里 {unpacked} 个文件，已写入 {written} 个；"
           "远端删掉的老文件会留在本地（不影响运行）", flush=True)
+    print(f"[i] 被覆盖的旧文件备份在 {backup_root}（更新没问题的话可以删掉）", flush=True)
     print(f"[+] 代码已更新到 v{version_on_disk()}", flush=True)
     return 0
 
 
-def update_code_via_git(*, allow_dirty: bool) -> int:
-    """有 git 时的更新：检查工作区 → ``git pull --ff-only``。"""
-    # ── 1. 工作区检查 ──
-    step("检查工作区是否有未提交改动")
-    dirty = changed_tracked_paths()
-    untracked = untracked_paths()
-    if untracked:
-        print(f"[i] 另有 {len(untracked)} 个未跟踪的新文件（不影响更新，会原样保留）：", flush=True)
-        for path in untracked[:5]:
-            print(f"  {path}", flush=True)
-        if len(untracked) > 5:
-            print(f"  ...（共 {len(untracked)} 个）", flush=True)
-    if dirty:
-        print("以下已跟踪文件有未提交的改动：", flush=True)
-        for path in dirty[:20]:
-            print(f"  {path}", flush=True)
-        if len(dirty) > 20:
-            print(f"  ...（共 {len(dirty)} 个）", flush=True)
-        if not allow_dirty:
-            return fail(
-                "工作区有未提交的改动，已停止更新（不会覆盖你的改动）。"
-                "确认可以更新时，在面板上点「仍然更新」，或手动执行 "
-                "python tools/update.py --allow-dirty，也可以先 git stash",
-                EXIT_DIRTY,
-            )
-        print("[!] --allow-dirty：继续更新，若本地改动与远端冲突，git 会中止", flush=True)
-    else:
-        print("[+] 工作区干净（纯换行差异不算改动）", flush=True)
-
-    # ── 2. 拉取最新代码 ──
-    step("拉取最新代码 git pull --ff-only")
-    pull = subprocess.run(
-        ["git", "pull", "--ff-only"],
-        cwd=REPO_ROOT, capture_output=True, text=True,
-        encoding="utf-8", errors="replace",
-    )
-    for stream in (pull.stdout, pull.stderr):
-        if stream and stream.strip():
-            print(stream.rstrip(), flush=True)
-    if pull.returncode != 0:
-        return fail(
-            "git pull 失败：本地与远端可能已经分叉，或本地改动会被覆盖，"
-            "请手动处理（git status / git stash / git pull）；"
-            "只想拿最新代码的话可以执行 python tools/update.py --archive 直接覆盖"
-        )
-    return 0
 
 
 #: 构建前端最多等多久（秒）：npm install / vite build 卡在网络上时不能无限等下去。
 #: 面板「日志 → 重启服务」是**先把服务停掉再构建**的，卡在这里等于服务一直不回来。
 FRONTEND_BUILD_TIMEOUT = 900
+#: 装 Python 依赖最多等多久（秒）。
+PIP_INSTALL_TIMEOUT = 600
 
 
 def build_frontend() -> int:
@@ -558,8 +505,12 @@ def install_and_build() -> int:
     """代码换好之后的公共步骤：装 Python 依赖 → 构建前端。"""
     # ── 3. Python 依赖（依赖没变化时这一步等于空跑） ──
     step("安装 Python 依赖")
-    if run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"]) != 0:
-        return fail("pip install 失败，请检查网络后重试")
+    # 必须有超时：PyPI 镜像半开连接、或者 pip 在等输入时，会让「一键更新」永远停在这一步，
+    # 而这时代码已经换完了。超时后提示可照做的命令。
+    if run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"],
+           timeout=PIP_INSTALL_TIMEOUT) != 0:
+        return fail("pip install 失败或超过 10 分钟没结束，请检查网络后重试"
+                    "（也可以手动执行 pip install -r requirements.txt）")
 
     # ── 4. 前端依赖 + 构建 ──
     if build_frontend() != 0:
@@ -572,21 +523,18 @@ def install_and_build() -> int:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="拉取最新代码并重建前端")
-    parser.add_argument("--allow-dirty", action="store_true",
-                        help="工作区有本地改动时也继续，交给 git 判断能否快进")
-    parser.add_argument("--archive", action="store_true",
-                        help="即使目录里有 .git 也用「下载代码包覆盖」（本地与远端分叉时可用）")
+    parser = argparse.ArgumentParser(description="下载最新代码包覆盖项目并重建前端")
+    # 这两个开关是给老的调用方留的（面板早先会带 --allow-dirty / --archive 调本脚本）。
+    # 现在只有「下载代码包覆盖」这一条路，它们什么都不做，留着是为了老面板不会因为
+    # 不认识的参数直接报错。
+    parser.add_argument("--allow-dirty", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--archive", action="store_true", help=argparse.SUPPRESS)
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
-
-    if has_git_worktree() and git_available() and not args.archive:
-        code = update_code_via_git(allow_dirty=args.allow_dirty)
-    else:
-        code = update_code_via_archive()
+    parse_args(argv)
+    code = update_code_via_archive()
     if code:
         return code
     return install_and_build()

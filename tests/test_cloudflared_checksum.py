@@ -17,8 +17,8 @@ def test_file_matches_digest(tmp_path):
     assert cf._file_matches_digest(str(path), "0" * 64) is False
     # 文件不存在：校验不过（别把缺失当成通过）
     assert cf._file_matches_digest(str(tmp_path / "nope"), digest) is False
-    # 没有期望值：无从校验，按通过处理（调用方自己保证只在大小时兜底）
-    assert cf._file_matches_digest(str(path), "") is True
+    # 没有期望值：无从校验，**不算通过**（调用方拿不到摘要时只从官方地址下载）
+    assert cf._file_matches_digest(str(path), "") is False
 
 
 def test_latest_from_api_extracts_digest(monkeypatch):
@@ -49,7 +49,7 @@ def test_latest_from_api_extracts_digest(monkeypatch):
 
 
 def test_latest_from_api_without_digest(monkeypatch):
-    """老版 GitHub 接口没有 digest 字段：版本号照常返回，摘要为空串（退回只查大小）。"""
+    """老版 GitHub 接口没有 digest 字段：版本号照常返回，摘要为空串（此时只从官方地址下载）。"""
     payload = {"tag_name": "2026.10.1", "assets": [{"name": cf.binary_name()}]}
 
     class _Resp:
@@ -84,7 +84,7 @@ def test_download_rejects_mismatched_file(tmp_path, monkeypatch):
         return len(data)
 
     monkeypatch.setattr(cf, "_fetch_into", fake_fetch)
-    monkeypatch.setattr(cf, "release_urls", lambda: ["https://mirror/", "https://official/"])
+    monkeypatch.setattr(cf, "release_urls", lambda **kw: ["https://mirror/", "https://official/"])
     path = cf.download_binary(promote=True)
     assert os.path.isfile(path)
     with open(path, "rb") as handle:
@@ -104,7 +104,7 @@ def test_download_fails_when_all_sources_bad(tmp_path, monkeypatch):
         return len(data)
 
     monkeypatch.setattr(cf, "_fetch_into", fake_fetch)
-    monkeypatch.setattr(cf, "release_urls", lambda: ["https://mirror/"])
+    monkeypatch.setattr(cf, "release_urls", lambda **kw: ["https://mirror/"])
     with pytest.raises(cf.TunnelError) as exc:
         cf.download_binary(promote=True)
     assert exc.value.code == "download_failed"

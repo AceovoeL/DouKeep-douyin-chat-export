@@ -239,9 +239,14 @@ async def backfill_uploaded_forwards(page, conn, conv_id, short_id):
                 stats["succeeded"] += 1
             raw["forwarded_bodies"] = bodies
             # Preserve content_json and avoid overwriting a concurrently changed row.
-            conn.execute("UPDATE messages SET raw_data=? WHERE msg_id=? AND raw_data=?",
-                         (json.dumps(raw, ensure_ascii=False), msg_id, original_raw))
+            cur = conn.execute("UPDATE messages SET raw_data=? WHERE msg_id=? AND raw_data=?",
+                               (json.dumps(raw, ensure_ascii=False), msg_id, original_raw))
             conn.commit()
+            if cur.rowcount == 0:
+                # 这行在补全期间被采集流程改写了：这次没写进去，不该算成功。
+                stats["succeeded"] -= 1
+                stats["skipped"] = stats.get("skipped", 0) + 1
+                continue
             try:
                 await _materialize_forward_media(page, bodies, msg_id)
             except Exception as media_exc:

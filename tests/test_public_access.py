@@ -1244,6 +1244,12 @@ def fake_update(cfg_file, monkeypatch):
 
     monkeypatch.setattr(cf, "download_binary", fake_download)
     monkeypatch.setattr(cf, "tunnel_running", lambda: state["running"])
+    # tunnel_state 是核对过进程身份之后的状态：这里按「进程号还在不在」推出来，
+    # 跟 fake_stop / fake_restart 改的 state 保持一致。
+    monkeypatch.setattr(
+        cf, "tunnel_state",
+        lambda: "running" if state["running"] else "stopped",
+    )
     monkeypatch.setattr(cf, "read_pid", lambda: 4321)
     monkeypatch.setattr(cf, "pid_alive", lambda pid: False)
 

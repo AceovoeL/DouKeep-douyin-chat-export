@@ -663,13 +663,21 @@ def test_guard_doubles_the_wait_and_survives_a_restart(cfg_file):
     assert raw["access_guard"]["failures"] == access.MAX_PASSWORD_FAILURES + 41
 
 
-def test_right_password_clears_the_ledger(remote, cfg_file):
-    """「连续」才算：中间输对过一次，账本就归零。"""
+def test_right_password_only_clears_this_device(remote, cfg_file):
+    """输对一次只清**这台设备自己**的计数，全服务那本账原样留着。
+
+    以前是输对就把全服务账本清零、锁也解开 —— 主人自己在手机上登录一次，等于替正在
+    猜密码的人把已经试掉的次数清掉了。要清全局账本得在面板上点「立即解锁」或改密码。
+    """
     write_cfg(cfg_file, {"lan_access": True, "lan_password_hash": access.hash_password("pw")})
     for _ in range(access.MAX_PASSWORD_FAILURES - 1):
         login(remote, "wrong")
     assert access.guard()["failures"] == access.MAX_PASSWORD_FAILURES - 1
     assert login(remote, "pw").cookies.get("access_token")
+    assert access.guard()["failures"] == access.MAX_PASSWORD_FAILURES - 1
+    assert access.guard()["locked_until"] == 0
+    # 面板上的「立即解锁」才是清全局账本的那条路
+    access.clear_guard()
     assert access.guard() == {"failures": 0, "locked_until": 0, "devices": []}
 
     # 清掉 Cookie 再连错 4 次，也只是普通的「密码不对」（真的清零了）

@@ -105,8 +105,10 @@ def _record_device_failure(key: tuple[str, str]) -> int:
     with _DEVICE_FAILURES_LOCK:
         count = int(_DEVICE_FAILURES.get(key, 0)) + 1
         _DEVICE_FAILURES[key] = count
-        if len(_DEVICE_FAILURES) > 200:           # 桶太多时清掉已经归零的
-            for stale in [k for k, v in _DEVICE_FAILURES.items() if not v]:
+        if len(_DEVICE_FAILURES) > 200:
+            # 超过上限就淘汰最早的条目。以前筛的是「已经归零的」，可计数只会 +1、
+            # 从来不会变回 0，那个筛选永远是空集，表只增不减。
+            for stale in list(_DEVICE_FAILURES)[:len(_DEVICE_FAILURES) - 200]:
                 _DEVICE_FAILURES.pop(stale, None)
         return count
 
@@ -372,7 +374,8 @@ def is_api_path(path: str) -> bool:
 def should_gate(request: Request) -> bool:
     """这个请求是不是需要「局域网访问密码」才放行。"""
     return access.password_required() and not access.is_trusted(
-        request.cookies.get(access.COOKIE_NAME)
+        request.cookies.get(access.COOKIE_NAME),
+        user_agent=request.headers.get("user-agent"),
     )
 
 
@@ -453,10 +456,18 @@ async def gate_middleware(request: Request, call_next):
 
 # ── 路由 ──
 
+#: 信任设备 Cookie 的有效期：90 天（以前是 365 天）。它只是个「省得重输密码」的凭据，
+#: 越短越稳妥；到期再输一次访问密码就是。
+TRUSTED_COOKIE_MAX_AGE = 90 * 24 * 3600
+
+
 def _set_cookie(response: Response, token: str, *, max_age: int | None = None) -> None:
+    # 公网访问走的是 HTTPS（Cloudflare 隧道），这时候必须带 secure，否则这个 Cookie 会
+    # 跟着明文请求一起发出去。局域网直连是 http://，带 secure 浏览器就不会发这个 Cookie
+    # 了，所以只在公网访问开着时加。
     response.set_cookie(
         access.COOKIE_NAME, token, path="/", httponly=True, samesite="lax",
-        max_age=max_age,
+        max_age=max_age, secure=access.public_enabled(),
     )
 
 
@@ -513,7 +524,8 @@ async def access_login(request: Request):
     next_path = _safe_next(payload.get("next"))
     if not access.password_required():
         return RedirectResponse(next_path, status_code=303)
-    if access.is_trusted(request.cookies.get(access.COOKIE_NAME)):
+    if access.is_trusted(request.cookies.get(access.COOKIE_NAME),
+                         user_agent=request.headers.get("user-agent")):
         # 这台设备早就过了访问密码（多半是旧标签页又提交了一次，或者浏览器把刚才那个
         # 请求重发了一遍）。直接放行、**不再登记新设备** —— 否则同一个浏览器会在
         # 「信任设备」里凭空多出一台，看着像家里多了台设备。
@@ -553,8 +565,10 @@ async def access_login(request: Request):
         return RedirectResponse(
             f"/access?err=1&next={quote(next_path, safe='')}", status_code=303,
         )
+    # 输对了：只清这台设备自己的计数。全服务那本账不动 —— 否则主人自己在手机上输一次
+    # 密码，就把别人已经试掉的次数清零、锁也解开了。要清全局账的是面板上的「立即解锁」
+    # 和主人改访问密码。
     _clear_device_failures(_device_key(client_host, user_agent))
-    access.clear_guard()
     remembered = access.remember_device(client_host, user_agent,
                                         origin=_request_origin(request))
     if not remembered:
@@ -564,14 +578,38 @@ async def access_login(request: Request):
     device_id, token = remembered
     log.info("设备通过访问密码（%s，%s），已加入信任设备", client_host, device_id)
     response = RedirectResponse(next_path, status_code=303)
-    _set_cookie(response, f"{device_id}.{token}", max_age=365 * 24 * 3600)
+    _set_cookie(response, f"{device_id}.{token}", max_age=TRUSTED_COOKIE_MAX_AGE)
     return response
+
+
+# 同源校验：Cookie 是 samesite=lax，别的网站跨站发 POST 浏览器不会带上它；但同站的其它
+# 页面、或者被挂在同域名下的东西能带。所以再核一下来源：浏览器发 POST 时会带 Origin
+# （或至少 Sec-Fetch-Site），对不上就不是我们自己的页面。
+def _same_origin(request: Request) -> bool:
+    site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if site and site not in ("same-origin", "none"):
+        return False
+    origin = (request.headers.get("origin") or "").strip()
+    if not origin:
+        return True
+    try:
+        from urllib.parse import urlsplit
+        parsed = urlsplit(origin)
+    except ValueError:
+        return False
+    host = (request.headers.get("host") or "").strip().lower()
+    return bool(parsed.netloc) and parsed.netloc.lower() == host
 
 
 @access_gate_router.post("/api/access/logout")
 async def access_logout(request: Request):
     """不再信任当前设备：忘掉它（那一行从信任设备里删掉），并清掉它的 Cookie。"""
-    device_id = access.trusted_device_id(request.cookies.get(access.COOKIE_NAME))
+    if not _same_origin(request):
+        return JSONResponse({"ok": False, "error": "cross_origin"}, status_code=403)
+    device_id = access.trusted_device_id(
+        request.cookies.get(access.COOKIE_NAME),
+        user_agent=request.headers.get("user-agent"),
+    )
     if device_id:
         access.forget_device(device_id)
     response = JSONResponse({"ok": True, "removed": bool(device_id)})
@@ -587,10 +625,11 @@ async def access_status(request: Request):
     写在前端的倒计时里用。
     """
     cookie = request.cookies.get(access.COOKIE_NAME)
+    user_agent = request.headers.get("user-agent")
     return {
         "lan_enabled": access.lan_enabled(),
         "password_required": access.password_required(),
-        "trusted": access.is_trusted(cookie),
-        "device_id": access.trusted_device_id(cookie) or "",
+        "trusted": access.is_trusted(cookie, user_agent=user_agent),
+        "device_id": access.trusted_device_id(cookie, user_agent=user_agent) or "",
         "locked_seconds": access.guard_locked_seconds(),
     }

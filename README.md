@@ -4,7 +4,7 @@
 
 # 抖音聊天记录导出工具
 
-**从抖音网页版完整导出私信聊天记录，本地 Web 界面浏览、搜索、导出。**
+**从抖音网页版完整导出私信聊天记录，现代化UI本地 Web 界面浏览、搜索、导出。**
 
 直接调用抖音 IM 接口（protobuf）抓取，突破网页虚拟列表的滚动上限，可导出完整历史。
 
@@ -472,16 +472,15 @@ python3 export.py --filter "会话名称" --output data/export.jsonl
 ### 发现新版本时自动更新（默认关）
 
 同一个卡片里的开关 **发现新版本时自动更新** 打开后，到点检查发现有新版本就直接走一遍和 **立即更新** 相同的流程
-（拉代码 → 装依赖 → 构建前端 → 自动重启服务），装完弹一条「更新完成」。下面这几种情况**只发通知、不装**：
+（下载代码包覆盖 → 装依赖 → 构建前端 → 自动重启服务），装完弹一条「更新完成」。下面这几种情况**只发通知、不装**：
 
 | 情况 | 为什么 |
 | --- | --- |
 | 采集、语音转写补充、下载历史图片 / 视频、刷新会话列表、导出正在运行 | 更新完要重启服务，正在运行的任务会被掐断 |
 | 已经有一次更新在进行中 | 不重复启动同一件事 |
-| 本地代码有**未提交的改动** | 这个岔路口需要人来决定「要不要覆盖」，无人值守时不该替你选 |
 
-> **没有 git 记录的电脑不会被拦**：拷贝的副本照样自动更新，使用**下载代码包覆盖**方式更新，仓库里手动修改过的代码文件不会保留
-> （`data/`、`config/`、`venv/`、`frontend/node_modules/` 不受影响），微信通知里会先说明这一点。
+> 更新只换**代码文件**（`data/`、`config/`、`venv/`、`frontend/node_modules/` 不受影响）；被替换的旧文件会先备份到
+> `config/update-backups/<时间戳>/`，确认没问题后可以删掉。仓库里手动改过的代码文件不会保留。
 
 出问题不会静悄悄地什么都没发生：面板会弹提示（两分钟后收进右下角常驻），配了 Server酱 还会推一条微信通知，
 两处都会写明出了什么事、日志在哪儿。更新成功但没能自动重启时，提示里会直接写「请手动重启服务」。
@@ -532,17 +531,18 @@ python3 export.py --filter "会话名称" --output data/export.jsonl
 
 只读 REST API，方便外部程序（脚本、机器人、数据分析）访问已导出的数据。
 
-**鉴权**：首次启动自动生成永久 API token，存于 `config/panel_config.json` 的 `api_token` 字段
-（也可 `GET /api/token` 查看）。请求时带 `Authorization: Bearer <token>`。
+**鉴权**：首次启动自动生成 API token，存于 `config/panel_config.json` 的 `api_token` 字段
+（也可 `GET /api/token` 查看，同时返回到期时间 `expires_at`）。请求时带 `Authorization: Bearer <token>`。
 API token 只授权 **GET** 端点——删除操作和控制面板仍需面板密码登录。未设面板密码时所有接口无鉴权。
+token 有效期 180 天，到期后请求返回 401，在控制面板「关于」页重新生成（旧 token 立刻失效）。
 
 | 端点 | 说明 |
 | --- | --- |
 | `GET /api/conversations` | 会话列表（支持 `search` / 分页） |
-| `GET /api/conversations/{conv_id}/messages` | 消息分页（`before_seq` / `after_seq`） |
-| `GET /api/conversations/{conv_id}/messages/by-date?date=2025-07-28&tz=8` | 某个自然日的全部消息（`tz` 为时区偏移小时，默认 +8） |
+| `GET /api/conversations/{conv_id}/messages` | 消息分页。翻页游标用消息 ID：`before_msg_id`（更早）/ `after_msg_id`（更新）/ `around_msg_id` + `around_offset`（从目标前 N 条开始）；`before_seq` / `after_seq` 仍可用，但后台采集会重排序号，翻页请优先用消息 ID |
+| `GET /api/conversations/{conv_id}/messages/by-date?date=2025-07-28&tz=8` | 某个自然日的全部消息（`tz` 为时区偏移小时，默认取本机时区） |
 | `GET /api/conversations/{conv_id}/messages/range?start_seq=100&end_seq=200` | seq 闭区间消息 |
-| `GET /api/conversations/{conv_id}/stats/daily?tz=8` | 逐日消息量统计 |
+| `GET /api/conversations/{conv_id}/stats/daily?tz=8` | 逐日消息量统计（`tz` 默认取本机时区） |
 | `GET /api/conversations/{conv_id}/screenshot?...` | **消息区间渲染成聊天长图（PNG）**，见下 |
 | `GET /api/v1/sessions` | ChatLab 远程数据源：会话发现（见[自动同步](#4-chatlab-自动同步远程数据源)） |
 | `GET /api/v1/sessions/{conv_id}/messages?format=chatlab&since=&limit=` | ChatLab 远程数据源：分页拉取 ChatLab 格式消息 |

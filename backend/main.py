@@ -19,26 +19,45 @@ from .media_files import MediaStaticFiles
 from .access_log import AccessLogMiddleware, configure_logging, log as access_log
 from .panel.access_gate import access_gate_router, gate_middleware as lan_access_middleware
 from common import access
-from common import appearance as appearance_cfg, config, download_mark, paths
+from common import appearance as appearance_cfg, config, download_mark, paths, passwords
+from common import upgrade_migrations
 from common.bubble_assets import load_catalog
 from common.version import VERSION as APP_VERSION
 
 configure_logging()
 
-app = FastAPI(title="抖音聊天记录浏览器", version=APP_VERSION)
+#: 接口文档页（/docs、/redoc、/openapi.json）默认不开：它们会把所有接口和参数列在
+#: 外面，谁连得上就能看。需要时设环境变量 DOUYIN_ENABLE_DOCS=1 打开。
+_ENABLE_DOCS = os.environ.get("DOUYIN_ENABLE_DOCS", "").strip().lower() in ("1", "true", "yes")
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+app = FastAPI(
+    title="抖音聊天记录浏览器", version=APP_VERSION,
+    docs_url="/docs" if _ENABLE_DOCS else None,
+    redoc_url="/redoc" if _ENABLE_DOCS else None,
+    openapi_url="/openapi.json" if _ENABLE_DOCS else None,
 )
+
+#: 允许跨域访问的来源，逗号分隔；默认空 = 不允许任何网页跨域调用本服务。
+#: （页面本身和接口同源，不受这个设置影响。）要放开就设 DOUYIN_CORS_ORIGINS，例如
+#: "http://localhost:5173"。
+_CORS_ORIGINS = [item.strip() for item in os.environ.get("DOUYIN_CORS_ORIGINS", "").split(",") if item.strip()]
+if _CORS_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_CORS_ORIGINS,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
 app.add_middleware(AccessLogMiddleware)
 
 # ── Auth system ──
 #: token -> (过期时间, 设备记录 id)。id 用来在「不再信任这台设备」时把它的登录态一起作废。
 _active_tokens: dict[str, tuple[float, str]] = {}
 _TOKEN_TTL = 7 * 24 * 3600  # 7 days
+#: 截图页专用的短命令牌（见 backend/screenshot.py）：只有这种令牌允许放在网址参数里传，
+#: 因为截图页是后端的无头浏览器自己拼地址打开的，没法带请求头。登录令牌和 API 令牌
+#: 一律只认 Authorization 头 —— 放在网址里的东西会进浏览器历史、Referer 和各种日志。
+_ephemeral_tokens: dict[str, float] = {}
 
 
 def _get_password_hash() -> str | None:
@@ -47,7 +66,29 @@ def _get_password_hash() -> str | None:
 
 
 def _hash_password(pw: str) -> str:
-    return hashlib.sha256(pw.encode()).hexdigest()
+    """生成面板密码的哈希（带随机盐的 PBKDF2，见 common/passwords.py）。"""
+    return passwords.hash_password(pw)
+
+
+def _password_matches(pw: str, stored: str) -> bool:
+    """面板密码对不对；`stored` 是配置里那串（新旧两种格式都认）。"""
+    return passwords.verify(pw, stored)
+
+
+def _upgrade_password_hash(pw: str) -> None:
+    """用户输对密码时，把配置里的旧格式（无盐 sha256）换成新格式。
+
+    明文只在输对的这一刻有，不趁机换就永远换不了。写不进去就算了，下次再试。
+    """
+    stored = _get_password_hash()
+    if not stored or not passwords.needs_rehash(stored):
+        return
+    try:
+        cfg = config.load_config()
+        cfg["password_hash"] = passwords.hash_password(pw)
+        config.save_config(cfg)
+    except OSError as exc:
+        print(f"[!] 升级面板密码哈希失败（{exc}），下次输密码再试")
 
 
 def _verify_token(token: str) -> bool:
@@ -57,6 +98,32 @@ def _verify_token(token: str) -> bool:
     if entry and time.time() < entry[0]:
         return True
     _active_tokens.pop(token, None)
+    return False
+
+
+def _is_api_token(token: str) -> bool:
+    """这一串是不是配置里的持久 API token（不判断过没过期，只用来给过期提示把关）。"""
+    api_token = config.get_api_token()
+    return bool(api_token) and bool(token) and hmac.compare_digest(token, api_token)
+
+
+def register_ephemeral_token(token: str, expires_at: float) -> None:
+    """登记一个截图页用的短命令牌（只有它允许放在网址参数里）。"""
+    _ephemeral_tokens[token] = expires_at
+
+
+def revoke_ephemeral_token(token: str) -> None:
+    """立刻作废一个短命令牌。"""
+    _ephemeral_tokens.pop(token, None)
+
+
+def _verify_ephemeral_token(token: str) -> bool:
+    if not token:
+        return False
+    expires_at = _ephemeral_tokens.get(token)
+    if expires_at and time.time() < expires_at:
+        return True
+    _ephemeral_tokens.pop(token, None)
     return False
 
 
@@ -71,12 +138,20 @@ def revoke_all_tokens() -> int:
     return count
 
 
+def _api_token_expired() -> bool:
+    """持久 API token 过了有效期没有。老配置没记签发时间时不过期（见一次性升级脚本）。"""
+    expires_at = config.api_token_expires_at()
+    return expires_at is not None and time.time() >= expires_at
+
+
 def _verify_api_token(token: str, path: str, method: str) -> bool:
     """持久 API token 只授权只读端点：GET /api/*（面板与删除操作除外）。"""
     if not token or method != "GET" or not path.startswith("/api/"):
         return False
     api_token = config.get_api_token()
-    return bool(api_token) and hmac.compare_digest(token, api_token)
+    if not api_token or not hmac.compare_digest(token, api_token):
+        return False
+    return not _api_token_expired()
 
 
 @app.middleware("http")
@@ -107,16 +182,25 @@ async def auth_middleware(request: Request, call_next):
     # Panel HTML page itself is allowed (login screen is embedded)
     if path in ("/panel", "/panel/"):
         return await call_next(request)
-    # Check token from header, query param, or cookie
+    # Check token from header, or cookie
     token = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
-    if not token:
-        token = request.query_params.get("token", "")
     if not token:
         token = request.cookies.get("auth_token", "")
     if _verify_token(token):
         return await call_next(request)
     if _verify_api_token(token, path, request.method):
         return await call_next(request)
+    # 网址参数里只认截图页的短命令牌（它本来就只能用几秒，用完立刻作废）。
+    query_token = request.query_params.get("token", "")
+    if query_token and _verify_ephemeral_token(query_token):
+        return await call_next(request)
+    # 用的是持久 API 令牌、只是过期了：给一句能照做的提示，别让人以为是密码错了。
+    # （放在请求头里和放在网址里都算；网址那条已经不通过了，上面的 _verify_api_token
+    #   只认请求头，所以这里统一看两者。）
+    presented = token or query_token
+    if presented and _is_api_token(presented) and _api_token_expired():
+        return JSONResponse({"error": "api_token_expired",
+                             "message": "API 令牌已过期，请在控制面板重新生成"}, status_code=401)
     return JSONResponse({"error": "unauthorized"}, status_code=401)
 
 
@@ -155,9 +239,11 @@ def auth_check(request: Request):
     pw_hash = _get_password_hash()
     if not pw_hash:
         return {"need_password": False, "authenticated": True, "locked_seconds": 0}
+    # 取令牌的顺序和 auth_middleware 保持一致（请求头 → Cookie），否则用 Cookie 登录的
+    # 浏览器会被判成「未登录」，面板又弹一次登录框。
     token = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
     if not token:
-        token = request.query_params.get("token", "")
+        token = request.cookies.get("auth_token", "")
     origin = _request_origin(request)
     locked = 0 if origin == "local" else access.guard_locked_seconds(access.SCOPE_PANEL)
     return {"need_password": True, "authenticated": _verify_token(token),
@@ -193,7 +279,9 @@ def _record_panel_failure(key: tuple[str, str]) -> int:
         count = int(_PANEL_FAILURES.get(key, 0)) + 1
         _PANEL_FAILURES[key] = count
         if len(_PANEL_FAILURES) > 200:
-            for stale in [k for k, v in _PANEL_FAILURES.items() if not v]:
+            # 超过上限就淘汰最早的条目。以前筛的是「计数为 0 的」，可计数只会 +1、
+            # 从来不会变回 0，那个筛选永远是空集，表只增不减。
+            for stale in list(_PANEL_FAILURES)[:len(_PANEL_FAILURES) - 200]:
                 _PANEL_FAILURES.pop(stale, None)
         return count
 
@@ -233,7 +321,7 @@ def auth_login(req: AuthLoginRequest, request: Request):
                 {"error": "login_locked", "locked_seconds": locked,
                  "message": "连续输错次数过多，登录已暂时锁定"},
                 status_code=429)
-        if not hmac.compare_digest(_hash_password(req.password), pw_hash):
+        if not _password_matches(req.password, pw_hash):
             count = _record_panel_failure(key)
             state = access.record_guard_failure(
                 ip=client_host, user_agent=user_agent,
@@ -260,9 +348,11 @@ def auth_login(req: AuthLoginRequest, request: Request):
                      "message": "连续输错次数过多，登录已暂时锁定"},
                     status_code=429)
             raise HTTPException(403, "密码错误")
-        # 输对了：这本账清零，这台设备记进「面板密码的信任设备」（主人可随时踢下线）
+        # 输对了：**只清这台设备自己的计数**。全服务那本账不动 —— 否则主人自己在手机上
+        # 登录一次，就把攻击者已经试掉的次数清零、锁也解开了。真正要清全局账的是面板上的
+        # 「立即解锁」和主人改密码。
         _clear_panel_failures(key)
-        access.clear_guard(access.SCOPE_PANEL)
+        _upgrade_password_hash(req.password)
         token = secrets.token_urlsafe(32)
         device_id, _ = access.remember_device(
             client_host, user_agent, scope=access.SCOPE_PANEL,
@@ -271,8 +361,9 @@ def auth_login(req: AuthLoginRequest, request: Request):
         _active_tokens[token] = (time.time() + _TOKEN_TTL, device_id)
         return {"token": token}
     # 本机：不记账、不受锁，但密码照样要校验（设备记录 id 留空，不进设备名单）
-    if not hmac.compare_digest(_hash_password(req.password), pw_hash):
+    if not _password_matches(req.password, pw_hash):
         raise HTTPException(403, "密码错误")
+    _upgrade_password_hash(req.password)
     token = secrets.token_urlsafe(32)
     _active_tokens[token] = (time.time() + _TOKEN_TTL, "")
     return {"token": token}
@@ -368,13 +459,30 @@ def delete_conversation_post(conv_id: str):
 def list_messages(
     conv_id: str,
     page_size: int = Query(100, ge=1, le=500),
-    before_seq: int = Query(None),
-    after_seq: int = Query(None),
+    before_seq: int = Query(None, ge=0),
+    after_seq: int = Query(None, ge=-1),
+    before_msg_id: str = Query(None),
+    after_msg_id: str = Query(None),
+    around_msg_id: str = Query(None),
+    around_offset: int = Query(50, ge=0, le=500),
 ):
+    """一页消息。翻页优先用消息 ID 游标（before/after/around_msg_id）。
+
+    采集端每次抓完都会把这个会话的序号重排一遍，用序号当游标的话，后台一采集，
+    页面手里的序号就指向另一条消息了 —— 翻页重复、漏消息都是这么来的。消息 ID 不会变。
+    锚点消息不在这个会话里时返回 404，前端退回「重新加载最新一页」。
+    """
     conv = database.get_conversation(conv_id)
     if not conv:
         raise HTTPException(404, "会话不存在")
-    items, total = database.get_messages(conv_id, page_size=page_size, before_seq=before_seq, after_seq=after_seq)
+    try:
+        items, total = database.get_messages(
+            conv_id, page_size=page_size, before_seq=before_seq, after_seq=after_seq,
+            before_msg_id=before_msg_id, after_msg_id=after_msg_id,
+            around_msg_id=around_msg_id, around_offset=around_offset,
+        )
+    except LookupError:
+        raise HTTPException(404, "锚点消息不在这个会话里")
     return {"items": items, "total": total, **database.get_message_page_bounds(conv_id, items)}
 
 
@@ -427,7 +535,7 @@ def conversation_insights(conv_id: str, tz: float = Query(8, ge=-12, le=14)):
     conn = get_db()
     try:
         return build_insights(
-            conn, conv_id, conv["conv_type"], conv["name"], tz_hours=int(tz)
+            conn, conv_id, conv["conv_type"], conv["name"], tz_hours=float(tz)
         )
     finally:
         conn.close()
@@ -436,7 +544,8 @@ def conversation_insights(conv_id: str, tz: float = Query(8, ge=-12, le=14)):
 @app.get("/api/token")
 def get_api_token():
     """查看持久 API token（受与其余 /api/ 相同的鉴权保护）。"""
-    return {"token": config.ensure_api_token()}
+    token = config.ensure_api_token()
+    return {"token": token, "expires_at": config.api_token_expires_at()}
 
 
 @app.get("/api/conversations/{conv_id}/senders")
@@ -576,6 +685,9 @@ async def startup():
     if unmarked:
         print(f"[i] 已清除 {len(unmarked)} 个文件的下载标记，下次双击启动脚本不会再弹安全警告", flush=True)
     init_db()
+    # 装上新版后只跑一次的自动升级（已经跑过就跳过，见 common/upgrade_migrations.py）。
+    # 放在读配置之前：万一它要补字段，后面读到的就是补完之后的。
+    upgrade_migrations.run_once()
     config.ensure_api_token()
     # 外观设置里删掉了查看器的行高 / 头像大小 / 会话列表宽度：老配置里改过的值
     # 在这儿一次性写回默认（标记存在 panel_config.json 里，以后不再动）。

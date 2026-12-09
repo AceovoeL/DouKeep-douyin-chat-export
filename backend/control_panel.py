@@ -127,6 +127,14 @@ _export_state = {
     "file_path": None,
     "message": "",
 }
+#: 单文件 HTML 导出单独记一份状态。两种导出以前共用一个 `_export_state` 和同一个
+#: `data/export.zip`：先后各跑一次时，后完成的那份会把先完成的覆盖掉，用户以为下载的
+#: 是 A、其实拿到的是 B。
+_html_export_state = {
+    "status": "idle",
+    "file_path": None,
+    "message": "",
+}
 
 # Database export/import replaces a single SQLite file. Keep the file swap
 # serialized with snapshots and retain a rollback copy of the previous file.
@@ -193,7 +201,6 @@ _update_state = {
     "from_version": None,      # 发起更新时的本地版本 / 要更新到的远端版本
     "to_version": None,
     "requested_at": None,      # 点下「立即更新」的时间
-    "allow_dirty": False,      # 是否忽略了「工作区有改动」的提示
     "auto_restart": True,      # 这次更新完成后要不要自动重启服务
     "auto_started": False,     # 这次更新是不是定时自动开始的（不是用户点的）
 }
@@ -263,8 +270,6 @@ JOB_REFRESH = "refresh"
 #: 只是它不暂停任何任务、也没有「停止」这个选项）。
 JOB_UPDATE_DONE = "update_done"
 
-#: tools/update.py 在工作区有未提交改动时的退出码（面板据此提示「仍然更新」）
-UPDATE_EXIT_DIRTY = 2
 
 # Fatal markers / per-conversation exceptions: each one gets its own dialog.
 _FATAL_ERROR_PATTERNS = tuple(re.compile(pattern) for pattern in (
@@ -1074,7 +1079,9 @@ async def set_password(req: PasswordRequest):
     # 先把密码写进配置，再清登录态 —— clear_all_login_states 自己读最新配置再清，
     # 顺序反了会把刚清掉的名单又随旧 cfg 写回去。
     if req.password:
-        cfg["password_hash"] = hashlib.sha256(req.password.encode()).hexdigest()
+        # 带随机盐的 PBKDF2（见 common/passwords.py）；旧格式的哈希在下次登录时自动升级。
+        from common import passwords as _passwords
+        cfg["password_hash"] = _passwords.hash_password(req.password)
         _save_config(cfg)
     else:
         cfg.pop("password_hash", None)
@@ -1096,6 +1103,25 @@ async def set_password(req: PasswordRequest):
 async def password_status():
     cfg = _load_config()
     return {"has_password": bool(cfg.get("password_hash"))}
+
+
+@control_router.get("/api/token/status")
+async def token_status():
+    """持久 API token 的到期时间（给面板显示「还剩多少天」）。"""
+    return {
+        "has_token": bool(_cfg.get_api_token()),
+        "expires_at": _cfg.api_token_expires_at(),
+        "ttl_seconds": _cfg.API_TOKEN_TTL,
+    }
+
+
+@control_router.post("/api/token/rotate")
+async def token_rotate():
+    """换一个全新的 API token，旧 token 立刻失效。
+
+    外部程序（只读导出）拿的是这个 token；它 180 天到期，到期后在这里重新生成。
+    """
+    return {"status": "ok", **_cfg.rotate_api_token()}
 
 
 # ── 局域网访问（开关 / 访问密码 / 信任设备） ──
@@ -2334,20 +2360,12 @@ def _repo_slug(url: str) -> str:
 
 
 def _remote_repository() -> str:
-    """优先读 git 的 origin（用户可能换了 fork），读不到时用内置地址。"""
-    if not os.path.isdir(os.path.join(_version.REPO_ROOT, ".git")):
-        return _version.REPOSITORY_URL
-    try:
-        out = subprocess.run(
-            ["git", "remote", "get-url", "origin"],
-            cwd=_version.REPO_ROOT, capture_output=True, text=True, timeout=15,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return _version.REPOSITORY_URL
-    url = (out.stdout or "").strip()
-    if out.returncode != 0 or not url:
-        return _version.REPOSITORY_URL
-    return url[:-4] if url.endswith(".git") else url
+    """更新源地址。
+
+    以前是「优先读 git 的 origin」—— 用本项目的人拿到的目录里没有 `.git`，读不到就退回
+    内置地址，等于这个优先分支从来就没生效过。现在直接用内置地址。
+    """
+    return _version.REPOSITORY_URL
 
 
 def _remote_branch() -> str:
@@ -2626,71 +2644,6 @@ async def env_check():
     return await asyncio.to_thread(_env_check.collect)
 
 
-#: 私有仓库用的凭据助手：Token 走环境变量，命令行里只有脚本路径
-_CREDENTIAL_HELPER_SCRIPT = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "tools", "git_credential.py",
-)
-
-
-def _git_env(*, with_token: bool = False) -> dict | None:
-    """git 子进程的环境；不需要特殊设置时返回 None（继承父进程环境）。
-
-    with_token 且有可用的 Token、远端又是 HTTPS 时，注入一个只在
-    本进程内生效的凭据助手（系统凭据助手仍然在后面兜底）。没有 Token 时 git 照旧用
-    系统凭据 —— 本机本来就能 `git pull` 的机器不受影响。
-    """
-    env: dict | None = None
-    if with_token:
-        token = _github_token()
-        remote = str(_remote_repository())
-        if token and remote.startswith(("http://", "https://")) and os.path.exists(_CREDENTIAL_HELPER_SCRIPT):
-            helper = f"!\"{sys.executable}\" \"{_CREDENTIAL_HELPER_SCRIPT}\""
-            env = {
-                **os.environ,
-                "DSH_GIT_TOKEN": token,
-                "GIT_CONFIG_COUNT": "1",
-                "GIT_CONFIG_KEY_0": "credential.helper",
-                "GIT_CONFIG_VALUE_0": helper,
-            }
-    if env is not None:
-        # 带 Token 时禁止任何交互式提示：凭据不对就直接失败，别挂在那里等人输入
-        env["GIT_TERMINAL_PROMPT"] = "0"
-        env["GIT_ASKPASS"] = ""
-    return env
-
-
-def _git_run(
-    args: list[str],
-    *,
-    timeout: float = 60.0,
-    prompt_off: bool = False,
-    with_token: bool = False,
-) -> subprocess.CompletedProcess | None:
-    """在仓库根目录跑一条 git 命令；git 不可用/超时返回 None。
-
-    固定按 UTF-8 解码：提交说明基本都是中文，Windows 上默认的 GBK 会直接抛
-    UnicodeDecodeError（读到半个多字节序列），把更新检测变成 500。
-    prompt_off 时禁止 git 弹认证提示（否则要凭据的远端会把命令挂到超时）。
-    with_token 时带上已保存的 Token（私有仓库的 fetch 要用）。
-    """
-    if not os.path.isdir(os.path.join(_version.REPO_ROOT, ".git")):
-        return None
-    env = _git_env(with_token=with_token)
-    if prompt_off:
-        # 关提示的这两个变量要**叠加**在已有环境上，绝不能另起一个只有它俩的环境：
-        # ``env=`` 是整个替换子进程的环境，缺了 SystemRoot 的 git 在 Windows 上连
-        # 域名都解析不了（报 "Could not resolve host"），代理变量、PATH 也一起丢。
-        env = {**(env if env is not None else os.environ),
-               "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": ""}
-    try:
-        return subprocess.run(
-            ["git", *args], cwd=_version.REPO_ROOT,
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout, env=env,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
 
 
 @control_router.get("/api/update/check")
@@ -2851,51 +2804,24 @@ def _busy_job_labels() -> list[str]:
     return labels
 
 
-def _worktree_dirty_paths() -> list[str] | None:
-    """工作区里的已跟踪文件有没有未提交的真实改动；判断不了时返回 None。
-
-    判断方式和 ``tools/update.py`` 保持一致（``--ignore-cr-at-eol`` 滤掉 Windows 上
-    纯换行的噪音），免得这边说「有改动」、脚本那边却认为可以更新。没有 git 记录
-    （整体拷贝过来的副本）或本机没装 git 时无从判断，返回 None。
-
-   注意 None 与 ``[]`` 在调用方那里的含义不同：``[]`` 是「问过了，干净」，None 是
-    「问不出来」。**问不出来不拦自动更新**（第二台只用来跑、没装 git 的电脑要能自动
-    更新），只是提示里要告诉用户：那种情况下脚本用「下载代码包覆盖」换代码，本地改动
-    不会被保留。
-    """
-    if not os.path.exists(os.path.join(_version.REPO_ROOT, ".git")):
-        return None
-    if shutil.which("git") is None:
-        return None
-    paths: set[str] = set()
-    for args in (["diff", "--ignore-cr-at-eol", "--name-only"],
-                 ["diff", "--cached", "--name-only"]):
-        result = _git_run(args, timeout=30)
-        if result is None or result.returncode != 0:
-            return None
-        paths.update(line.strip() for line in (result.stdout or "").splitlines() if line.strip())
-    return sorted(paths)
-
-
 async def _auto_update_gate() -> dict:
     """自动更新前的闸门检查。
 
-    返回 ``{"blocked": (原因代码, 补充说明) | None, "dirty_checked": bool}``：
-    ``blocked`` 不为 None 表示这次不该自动装（只发通知）；``dirty_checked`` 为 False
-    表示读不到 git 记录、本地改动无从检查 —— **这种情况不拦**，只是提示里要说清楚
-    接下来会发生什么（代码文件会被直接覆盖）。
+    返回 ``{"blocked": (原因代码, 补充说明) | None}``：``blocked`` 不为 None 表示这次不该
+    自动装（只发通知）。
+
+    更新只有「下载代码包覆盖」这一条路，覆盖前会把被替换的旧文件备份到
+    ``config/update-backups/``，所以这里只拦「现在不该动」的情况：已经有更新在跑、
+    有别的任务在跑、或者远端不是本项目的更新源。
     """
     if _update_state.get("status") in ("running", "restarting"):
-        return {"blocked": ("updating", ""), "dirty_checked": True}
+        return {"blocked": ("updating", "")}
     busy = _busy_job_labels()
     if busy:
-        return {"blocked": ("busy", "、".join(busy)), "dirty_checked": True}
+        return {"blocked": ("busy", "、".join(busy))}
     if not _version.is_fork_repository(await asyncio.to_thread(_remote_repository)):
-        return {"blocked": ("foreign", ""), "dirty_checked": True}
-    dirty = await asyncio.to_thread(_worktree_dirty_paths)
-    if dirty:
-        return {"blocked": ("dirty", "、".join(dirty[:5])), "dirty_checked": True}
-    return {"blocked": None, "dirty_checked": dirty is not None}
+        return {"blocked": ("foreign", "")}
+    return {"blocked": None}
 
 
 def _auto_update_skip_text(code: str, detail: str = "") -> str:
@@ -2904,8 +2830,6 @@ def _auto_update_skip_text(code: str, detail: str = "") -> str:
         return "已经有一次更新在进行中，这次不重复启动。"
     if code == "busy":
         return f"有任务正在跑（{detail or '未知任务'}），等它跑完再说，这次跳过。"
-    if code == "dirty":
-        return "本地有还没提交的代码改动，自动更新会停下来问你，所以这次跳过。"
     if code == "foreign":
         return "当前仓库地址不是本项目的更新源，没有自动更新。"
     return "这次没有自动更新。"
@@ -2941,25 +2865,19 @@ async def _handle_new_version(result: dict) -> dict | None:
         _check_log_add("自动更新跳过：" + _auto_update_skip_text(code, detail))
         await _notify_auto_update_skipped(result, code, detail)
         return {"action": "skipped", "code": code, "detail": detail}
-    started = _start_update_task(result, allow_dirty=False, want_restart=True, notify=True)
+    started = _start_update_task(result, want_restart=True, notify=True)
     _check_log_add(f"自动更新已开始：v{started['from_version']} → v{started['to_version']}")
     lines = [
         f"**当前版本**：v{started['from_version']}",
         f"**目标版本**：v{started['to_version']}",
         "",
-        "正在后台拉代码、装依赖、构建前端，"
+        "正在后台下载代码包、装依赖、构建前端，"
         + ("完成后会自动重启服务。" if started["auto_restart"] else "完成后需要手动重启服务。"),
         "过程中的日志：config/logs/update.log；出问题时面板也会弹提示。",
+        "",
+        "代码文件会被换成新版本（聊天记录、设置、登录态不受影响）；"
+        "被替换的旧文件备份在 config/update-backups/，确认没问题后可以删掉。",
     ]
-    if not gate["dirty_checked"]:
-        # 本机没装 git（或目录没有 git 记录）：脚本会用「下载代码包覆盖」换代码，
-        # 拦不住本地改动，那就至少先说清楚，别让用户以为改动还在。
-        lines += [
-            "",
-            "**注意**：这个目录读不到 git 记录（副本目录，或本机没装 git），"
-            "没法检查本地有没有改过代码；这次会用「下载代码包覆盖」的方式换代码，"
-            "仓库里的代码文件会直接变成新版本，本地的手工修改不会保留。",
-        ]
     await _notify_new_version(
         f"抖音聊天导出 · 开始自动更新到 v{started['to_version']}",
         "\n".join(lines),
@@ -3390,22 +3308,22 @@ async def _finish_update_after_success(to_version: str, restart: dict | None,
 
 
 class _UpdateRunRequest(BaseModel):
+    # allow_dirty 是面板早先传的字段（「仍然更新」那个二次确认）。现在更新只有
+    # 「下载代码包覆盖」一条路，没有「本地有改动」这回事了，留着只是不认这个字段会报错。
     allow_dirty: bool = False
     auto_restart: bool = True     # 更新完成后自动重启服务（默认开）
 
 
-async def _run_update(from_version: str, to_version: str, *, allow_dirty: bool = False,
+async def _run_update(from_version: str, to_version: str, *,
                       restart: dict | None = None, notify: bool = False) -> None:
-    """跑 tools/update.py：拉代码 → 装依赖 → 构建前端，成功后自动重启服务。
+    """跑 tools/update.py：下载代码包覆盖 → 装依赖 → 构建前端，成功后自动重启服务。
 
-    ``notify=True`` 表示这次是定时自动更新的：失败、被本地改动拦下、重启没起来时
-    都额外推一条微信通知（面板里的提示走同一套文案）。
+    ``notify=True`` 表示这次是定时自动更新的：失败、重启没起来时都额外推一条微信通知
+    （面板里的提示走同一套文案）。
     """
     label = _job_label("update")
     os.makedirs(os.path.dirname(UPDATE_LOG_PATH), exist_ok=True)
     cmd = [sys.executable, "-u", os.path.join("tools", "update.py")]
-    if allow_dirty:
-        cmd.append("--allow-dirty")
     try:
         with open(UPDATE_LOG_PATH, "w", encoding="utf-8", newline="") as log_file:
             proc = await asyncio.create_subprocess_exec(
@@ -3420,16 +3338,6 @@ async def _run_update(from_version: str, to_version: str, *, allow_dirty: bool =
 
         if proc.returncode == 0:
             await _finish_update_after_success(to_version, restart, notify=notify)
-        elif proc.returncode == UPDATE_EXIT_DIRTY:
-            # 工作区有改动，没动任何文件：面板据此提示「仍然更新」
-            _update_state["status"] = "dirty"
-            _update_state["message"] = "工作区有未提交的改动，已停止更新"
-            if notify:
-                # 检查那一刻还好好的、这会儿被人改了：自动更新不替用户做「强行覆盖」的决定
-                await _report_auto_update_problem(
-                    "自动更新已停止：本地有未提交的代码改动",
-                    "请手动提交或备份这些改动，然后在「关于」页点「立即更新」。",
-                )
         else:
             _update_state["status"] = "failed"
             _update_state["message"] = f"{label}失败 (exit code {proc.returncode})"
@@ -3448,8 +3356,7 @@ async def _run_update(from_version: str, to_version: str, *, allow_dirty: bool =
         _update_state["process"] = None
 
 
-def _start_update_task(check: dict, *, allow_dirty: bool, want_restart: bool,
-                       notify: bool) -> dict:
+def _start_update_task(check: dict, *, want_restart: bool, notify: bool) -> dict:
     """把「开始更新」落成状态 + 后台任务。
 
     面板上的「立即更新」按钮和定时自动更新共用这一段，两边的行为因此完全一致
@@ -3473,7 +3380,6 @@ def _start_update_task(check: dict, *, allow_dirty: bool, want_restart: bool,
         "from_version": from_version,
         "to_version": to_version,
         "requested_at": time.time(),
-        "allow_dirty": allow_dirty,
         "auto_restart": bool(restart),
         "auto_started": bool(notify),      # 面板据此说明「这次是自动开始的更新」
         "restart_started_at": None,
@@ -3481,14 +3387,12 @@ def _start_update_task(check: dict, *, allow_dirty: bool, want_restart: bool,
         "versions": list(check.get("versions") or []),
     })
     asyncio.create_task(
-        _run_update(from_version, to_version, allow_dirty=allow_dirty,
-                    restart=restart, notify=notify)
+        _run_update(from_version, to_version, restart=restart, notify=notify)
     )
     return {
         "status": "started",
         "from_version": from_version,
         "to_version": to_version,
-        "allow_dirty": allow_dirty,
         "auto_restart": bool(restart),
     }
 
@@ -3514,12 +3418,8 @@ async def update_run(req: _UpdateRunRequest | None = None):
     if not check["update_available"]:
         return {"status": "up-to-date", "message": f"已是最新版本 {_version.VERSION}"}
 
-    # 工作区有改动时先不拦：让 tools/update.py 判断，它会打印哪些文件被改过并
-    # 返回一个专门的退出码，面板再问用户要不要「仍然更新」。
-    allow_dirty = bool(req and req.allow_dirty)
     want_restart = bool(req.auto_restart) if req else True
-    return _start_update_task(check, allow_dirty=allow_dirty,
-                              want_restart=want_restart, notify=False)
+    return _start_update_task(check, want_restart=want_restart, notify=False)
 
 
 @control_router.get("/api/update/status")
@@ -3531,7 +3431,9 @@ async def update_status():
         "finished_at": _update_state["finished_at"],
         "from_version": _update_state["from_version"],
         "to_version": _update_state["to_version"],
-        "allow_dirty": bool(_update_state.get("allow_dirty")),
+        # 恒为 False：更新只有「下载代码包覆盖」一条路，没有「本地有改动」这回事了。
+        # 字段留着是因为面板页面还在读它，删掉会报 undefined。
+        "allow_dirty": False,
         "auto_restart": bool(_update_state.get("auto_restart")),
         # 这次更新是不是定时自动开始的（面板据此把说明写成「自动更新」而不是「你点的」）
         "auto_started": bool(_update_state.get("auto_started")),
@@ -3542,7 +3444,7 @@ async def update_status():
 
 
 @control_router.get("/api/update/log")
-async def update_log(lines: int = 80):
+async def update_log(lines: int = Query(80, ge=1, le=2000)):
     if not os.path.exists(UPDATE_LOG_PATH):
         return {"log": ""}
     try:
@@ -3561,6 +3463,15 @@ async def update_stop():
             proc.terminate()
         except ProcessLookupError:
             pass
+        # 等它真的退出再改状态：不然状态立刻变 idle，用户马上再点「立即更新」就能起第二个
+        # 更新进程，两个一起改同一个工作区；旧任务的 finally 还会把新任务的 process 清掉。
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=10)
+        except (asyncio.TimeoutError, ProcessLookupError):
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
         _update_state["status"] = "idle"
         _update_state["message"] = "更新已取消"
     return {"status": _update_state["status"]}
@@ -4443,8 +4354,10 @@ async def _cron_loop(parsed: list, incremental: bool):
                 if not filters:
                     from backend.database import get_db
                     conn = get_db()
-                    convs = conn.execute("SELECT name FROM conversations WHERE name IS NOT NULL AND name != ''").fetchall()
-                    conn.close()
+                    try:
+                        convs = conn.execute("SELECT name FROM conversations WHERE name IS NOT NULL AND name != ''").fetchall()
+                    finally:
+                        conn.close()
                     filters = [c[0] for c in convs]
                 if filters:
                     cmd.extend(["--filter", ",".join(filters)])
@@ -4459,6 +4372,13 @@ async def _cron_loop(parsed: list, incremental: bool):
             await asyncio.sleep(61)
     except asyncio.CancelledError:
         pass
+    except Exception as exc:                      # noqa: BLE001
+        # 任何别的异常（库被锁、采集子进程抛错…）都会让这个循环永久停掉，而面板上的开关
+        # 还显示「已启用」、下次运行时间还是旧值 —— 用户完全不知道它已经死了。这里记一行
+        # 日志并把状态改成「出错」，让面板能把真实情况显示出来。
+        print(f"[!] 定时采集出错，已停止：{exc}", flush=True)
+        _scheduler_state["enabled"] = False
+        _scheduler_state["message"] = f"定时采集出错已停止：{exc}"
 
 
 @control_router.get("/api/export/html/daily")
@@ -4606,18 +4526,18 @@ async def estimate_html_export(req: HtmlExportRequest):
 @control_router.post("/api/export/html")
 async def export_html(req: HtmlExportRequest):
     """单文件 HTML 导出：一个会话（或全部会话各一个文件打包 zip）。"""
-    if _export_state["status"] == "running":
+    if _html_export_state["status"] == "running" or _export_state["status"] == "running":
         return JSONResponse({"error": "Export already running"}, status_code=409)
     if not req.all:
         name = (req.conversation or "").strip()
         if not name:
             return JSONResponse({"error": "请先选择会话"}, status_code=400)
-    if req.start_ts and req.end_ts and req.start_ts >= req.end_ts:
+    if req.start_ts is not None and req.end_ts is not None and req.start_ts >= req.end_ts:
         return JSONResponse({"error": "日期区间无效：开始要早于结束"}, status_code=400)
 
-    _export_state["status"] = "running"
-    _export_state["file_path"] = None
-    _export_state["message"] = "正在导出 HTML..."
+    _html_export_state["status"] = "running"
+    _html_export_state["file_path"] = None
+    _html_export_state["message"] = "正在导出 HTML..."
 
     def _run():
         from extractor.html_exporter import SingleFileHtmlExporter
@@ -4633,20 +4553,20 @@ async def export_html(req: HtmlExportRequest):
                 output_path = exporter.export()
                 if not output_path or not os.path.exists(output_path):
                     raise RuntimeError(f"未找到会话: {name}")
-                _export_state["file_path"] = os.path.basename(output_path)
+                _html_export_state["file_path"] = os.path.basename(output_path)
                 size_mb = os.path.getsize(output_path) / (1024 * 1024)
-                _export_state["message"] = f"HTML 导出完成 ({size_mb:.1f} MB)"
-            _export_state["status"] = "completed"
+                _html_export_state["message"] = f"HTML 导出完成 ({size_mb:.1f} MB)"
+            _html_export_state["status"] = "completed"
         except Exception as e:
-            _export_state["status"] = "failed"
-            _export_state["message"] = f"导出失败: {e}"
+            _html_export_state["status"] = "failed"
+            _html_export_state["message"] = f"导出失败: {e}"
 
     loop = asyncio.get_event_loop()
     await loop.run_in_executor(None, _run)
     return {
-        "status": _export_state["status"],
-        "message": _export_state["message"],
-        "file_path": _export_state["file_path"],
+        "status": _html_export_state["status"],
+        "message": _html_export_state["message"],
+        "file_path": _html_export_state["file_path"],
     }
 
 
@@ -4691,14 +4611,16 @@ def _run_html_all() -> None:
     if not produced:
         raise RuntimeError("没有成功导出的会话")
 
-    zip_path = os.path.join(paths.DATA_DIR, "export.zip")
+    # 文件名带时间戳：两种导出以前都写 data/export.zip，谁后完成谁就把它覆盖掉。
+    zip_name = f"html_export_{exported_at}.zip"
+    zip_path = os.path.join(paths.DATA_DIR, zip_name)
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for path in produced:
             zf.write(path, arcname=os.path.basename(path))
 
-    _export_state["file_path"] = "export.zip"
+    _html_export_state["file_path"] = zip_name
     size_mb = os.path.getsize(zip_path) / (1024 * 1024)
-    _export_state["message"] = f"HTML 导出完成 ({len(produced)} 个会话, {size_mb:.1f} MB)"
+    _html_export_state["message"] = f"HTML 导出完成 ({len(produced)} 个会话, {size_mb:.1f} MB)"
 
 
 @control_router.post("/api/export")
@@ -4813,8 +4735,16 @@ def _database_job_conflict() -> str | None:
         return "历史图片下载正在运行，请完成后再导入数据库"
     if _video_backfill_state["status"] == "running":
         return "历史视频下载正在运行，请完成后再导入数据库"
-    if _export_state["status"] == "running":
+    if _export_state["status"] == "running" or _html_export_state["status"] == "running":
         return "导出任务正在运行，请完成后再导入数据库"
+    # 下面这几个以前没算进来，于是「刷新会话列表」「定时采集」「更新」在跑的时候照样能
+    # 导入：整份库文件被换掉的同时还有进程在写它，两边都可能写坏。
+    if _discover_state.get("status") == "running":
+        return "正在刷新会话列表，请完成后再导入数据库"
+    if _scrape_state.get("kind") == JOB_VOICE and _scrape_state["status"] == "running":
+        return "语音转写补充正在运行，请完成后再导入数据库"
+    if _update_state.get("status") in ("running", "restarting"):
+        return "正在更新程序，请完成后再导入数据库"
     return None
 
 
@@ -4910,6 +4840,8 @@ def _install_database(staged_path: str) -> str | None:
             )
             index += 1
 
+    failed_path = db_path + ".failed"
+    restore_notes: list[str] = []
     with _DATABASE_FILE_LOCK:
         try:
             if os.path.exists(db_path):
@@ -4925,17 +4857,31 @@ def _install_database(staged_path: str) -> str | None:
 
             from common.db import init_db
             init_db()
-        except Exception:
-            try:
-                if os.path.exists(db_path) and installed:
-                    os.remove(db_path)
-                if moved_db and os.path.exists(backup_path):
+        except Exception as exc:
+            # 回滚。**不能先删新库再搬旧库**：中间任何一步失败（Windows 上文件被别的
+            # 进程占着最常见）就会新旧两份都没了；而且机器上原本没有旧库时，删掉刚装上的
+            # 新库就等于把用户上传的那份也弄丢了。改成「先把新库挪到一边，再把旧库搬回来」。
+            if installed and os.path.exists(db_path):
+                try:
+                    os.replace(db_path, failed_path)
+                except OSError as move_exc:
+                    restore_notes.append(f"新库挪不走（{move_exc}），它还留在 {db_path}")
+            if moved_db and os.path.exists(backup_path):
+                try:
                     os.replace(backup_path, db_path)
-                for original, backup in reversed(moved_sidecars):
-                    if os.path.exists(backup):
+                except OSError as restore_exc:
+                    restore_notes.append(f"旧库没能放回去（{restore_exc}），备份在 {backup_path}")
+            for original, backup in reversed(moved_sidecars):
+                if os.path.exists(backup):
+                    try:
                         os.replace(backup, original)
-            finally:
-                raise
+                    except OSError as side_exc:
+                        restore_notes.append(f"{original} 没能恢复（{side_exc}），备份在 {backup}")
+            if restore_notes:
+                raise RuntimeError(
+                    f"{exc}；回滚没做完整：" + "；".join(restore_notes)
+                ) from exc
+            raise
 
     return os.path.basename(backup_path) if moved_db else None
 
@@ -5025,12 +4971,13 @@ def _do_export(
             if not produced:
                 raise RuntimeError("没有成功导出的会话")
 
-            zip_path = os.path.join(data_dir, "export.zip")
+            zip_name = f"export_{exported_at}.zip"
+            zip_path = os.path.join(data_dir, zip_name)
             with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
                 for _, path in produced:
                     zf.write(path, arcname=os.path.basename(path))
 
-            _export_state["file_path"] = "export.zip"
+            _export_state["file_path"] = zip_name
             size_mb = os.path.getsize(zip_path) / (1024 * 1024)
             _export_state["message"] = f"导出完成 ({len(produced)} 个会话, {size_mb:.1f} MB)"
 
@@ -5041,13 +4988,16 @@ def _do_export(
 
 
 @control_router.get("/api/export/download")
-async def download_export():
-    if not _export_state["file_path"]:
+async def download_export(kind: str = Query("export")):
+    # kind=html 取单文件 HTML 那一份，默认取普通导出。两种导出各记各的状态，
+    # 下载时不会再拿错文件。
+    state = _html_export_state if kind == "html" else _export_state
+    if not state["file_path"]:
         return JSONResponse({"error": "No export file"}, status_code=404)
-    path = os.path.join(paths.DATA_DIR, _export_state["file_path"])
+    path = os.path.join(paths.DATA_DIR, state["file_path"])
     if not os.path.exists(path):
         return JSONResponse({"error": "File not found"}, status_code=404)
-    return FileResponse(path, filename=_export_state["file_path"])
+    return FileResponse(path, filename=state["file_path"])
 
 
 # ── Login (in-container headless with screenshot) ──

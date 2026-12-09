@@ -378,7 +378,8 @@ $gitOk = $false
 if ($gitInfo) {
     $gitCurrent = $gitInfo.Text
     $gitVersion = Get-SemVer -Text $gitCurrent
-    $gitOk = ($gitVersion -and $gitVersion.Major -ge 2)
+    # 按文案写的真实下限判断（>= 2.20），不是只看主版本号
+    $gitOk = ($gitVersion -and (($gitVersion.Major -gt 2) -or ($gitVersion.Major -eq 2 -and $gitVersion.Minor -ge 20)))
 }
 Add-Check -Id 'git' -Name 'Git' -Required $false -Ok $gitOk `
     -Requirement '>= 2.20（可选）' -Current $gitCurrent `

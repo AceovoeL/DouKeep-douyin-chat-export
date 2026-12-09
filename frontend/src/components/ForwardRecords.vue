@@ -91,20 +91,22 @@ async function open(event) {
 </template>
 
 <style scoped>
-.forward-card { width: 280px; max-width: 100%; display: flex; flex-direction: column; gap: 8px; padding: 14px; background: var(--bg-secondary); border: 1px solid var(--border-color); color: var(--text-primary); border-radius: var(--radius); text-align: left; cursor: pointer; transition: border-color var(--dur-fast), transform var(--dur-fast) var(--ease-out); }
-.forward-card:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border-color)); transform: translateY(-1px); }
+.forward-card { width: 280px; max-width: 100%; display: flex; flex-direction: column; gap: 8px; padding: 14px; background: var(--bg-secondary); border: 1px solid var(--card-border); color: var(--text-primary); border-radius: var(--radius); text-align: left; cursor: pointer; transition: border-color var(--dur-fast), transform var(--dur-fast) var(--ease-out); }
+.forward-card:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--card-border)); transform: translateY(-1px); }
 .forward-card:active { transform: scale(0.99); }
 .forward-card > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%; font-size: 12px; color: var(--text-secondary); }
-.forward-card small { width: 100%; padding-top: 8px; border-top: 1px solid var(--border-color); color: var(--text-muted); }
-.forward-dialog { margin: auto; width: min(760px, 94vw); max-height: 85vh; padding: 0; border: 1px solid var(--border-color); border-radius: 12px; background: var(--bg-primary); color: var(--text-primary); opacity: 1; transition: opacity var(--dur-fast) var(--ease-out); }
+.forward-card small { width: 100%; padding-top: 8px; border-top: 1px solid var(--card-border); color: var(--text-muted); }
+/* 原生 <dialog> 的遮罩长在 ::backdrop 上：同样走全站毛玻璃材料，别留一块死黑 */
+.forward-dialog { margin: auto; width: min(760px, 94vw); max-height: 85vh; padding: 0; border: 1px solid var(--glass-ring); border-radius: 16px; background: var(--glass-bg); -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate)); backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate)); color: var(--text-primary); opacity: 1; overflow: hidden; box-shadow: var(--glass-shadow), var(--glass-sheen); transition: opacity var(--dur-fast) var(--ease-out); }
 .forward-dialog[open] { display: flex; flex-direction: column; height: min(760px, 85vh); }
 .forward-dialog.closing { opacity: 0; }
 .forward-dialog > .msg-panel { min-height: 0; }
-.forward-dialog::backdrop { background: #0008; animation: backdrop-in var(--dur-base) var(--ease-out); transition: opacity var(--dur-fast) var(--ease-out); }
+.forward-dialog::backdrop { background: var(--mask-strong); -webkit-backdrop-filter: blur(18px) saturate(1.3); backdrop-filter: blur(18px) saturate(1.3); animation: backdrop-in var(--dur-base) var(--ease-out); transition: opacity var(--dur-fast) var(--ease-out); }
 .forward-dialog.closing::backdrop { opacity: 0; }
 @keyframes backdrop-in { from { opacity: 0; } to { opacity: 1; } }
-.forward-dialog header { display: flex; justify-content: space-between; gap: 12px; padding: 16px; position: sticky; top: 0; background: var(--bg-secondary); z-index: 1; }
-.forward-dialog header button { cursor: pointer; background: var(--bg-tertiary); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 4px; padding: 4px 10px; }
+.forward-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; position: sticky; top: 0; background: color-mix(in srgb, var(--bg-secondary) 82%, transparent); border-bottom: 1px solid var(--glass-ring); z-index: 1; }
+.forward-dialog header button { cursor: pointer; background: color-mix(in srgb, var(--text-primary) 8%, transparent); color: var(--text-primary); border: 1px solid transparent; border-radius: 999px; padding: 5px 14px; font-size: 12.5px; transition: background var(--dur-fast) var(--ease-out); }
+.forward-dialog header button:hover { background: color-mix(in srgb, var(--text-primary) 14%, transparent); }
 .forward-dialog p { padding: 12px; font-size: 13px; }
 .forward-notice { color: var(--text-secondary); }
 </style>

@@ -248,13 +248,18 @@ def _ensure_manual_dir() -> None:
         pass                                       # 建不出来也别拦着更新本身
 
 
-def release_urls() -> list[str]:
-    """一次下载依次尝试的地址：**先镜像站，最后官方**。
+def release_urls(*, official_only: bool = False) -> list[str]:
+    """一次下载依次尝试的地址：先镜像站，最后官方。
 
     直连 GitHub 在国内常常只有几十 KB/s（50MB 要下很久），镜像站给的是同一份文件；
     镜像全都不通时才回官方地址。顺序也决定了面板上「镜像链接」是哪一个。
+
+    ``official_only=True`` 时只给官方地址 —— 拿不到官方摘要的时候用它：镜像给的文件
+    无从校验，官方地址至少是原站。
     """
     official = RELEASE_URL.format(name=binary_name())
+    if official_only:
+        return [official]
     return [host + official for host in MIRROR_HOSTS] + [official]
 
 
@@ -348,17 +353,20 @@ def download_binary(progress=None, cancelled=None, *, promote: bool = True) -> s
         raise TunnelError("cancelled")
     failure = ""
     # 官方发布包的 SHA-256（问 GitHub 拿的）：镜像站给的文件对不上这份摘要就不认。
-    # 问不到（接口不通 / 老版 GitHub 没这个字段）时退回只查大小 —— 跟以前一样。
     expected_digest = cached_latest_digest()
     if not expected_digest:
         # 缓存里还没有摘要：问一次 GitHub（顺带把版本号和摘要一起带回来缓存住）。
-        # 问不到（断网 / 限流 / 测试里的假 urlopen）就退回只查大小 —— 跟以前一样。
         try:
             latest_version()
             expected_digest = cached_latest_digest()
         except Exception:
             expected_digest = ""
-    for url in release_urls():
+    # 问不到摘要时**只用官方地址**：以前是「没有摘要就无从校验，按通过处理」，于是
+    # 镜像给什么就装什么，只剩一道「文件大于 10MB」的检查。
+    urls = release_urls(official_only=not expected_digest)
+    if not expected_digest:
+        print("[!] 拿不到官方摘要，本次只从官方地址下载 cloudflared")
+    for url in urls:
         if cancelled and cancelled():
             _drop_partial(part)
             raise TunnelError("cancelled")
@@ -391,6 +399,11 @@ def download_binary(progress=None, cancelled=None, *, promote: bool = True) -> s
             raise TunnelError("cancelled")
         break
     else:
+        if not expected_digest:
+            raise TunnelError(
+                "download_failed",
+                "拿不到官方发布的校验值，官方地址也没下成；请稍后再试，或手动下载后放进「我已放入指定位置」",
+            )
         raise TunnelError("download_failed", failure or "no download source")
     if received < _MIN_BINARY_SIZE:
         # 没下全，或者服务器回了一页 HTML：这一份不能用，也别留着污染下次续传
@@ -410,11 +423,14 @@ def download_binary(progress=None, cancelled=None, *, promote: bool = True) -> s
 
 
 def _file_matches_digest(path: str, expected: str) -> bool:
-    """文件流式算一遍 SHA-256，跟官方摘要比（大小写不敏感）。"""
+    """文件流式算一遍 SHA-256，跟官方摘要比（大小写不敏感）。
+
+    没有期望值时返回 False（不通过）：「无从校验」不能当成「校验通过」。
+    """
     import hashlib
     expected = str(expected or "").strip().lower()
     if not expected:
-        return True                         # 没有期望值就无从校验，按通过处理
+        return False
     digest = hashlib.sha256()
     try:
         with open(path, "rb") as handle:
@@ -1477,9 +1493,77 @@ def read_pid() -> int:
         return 0
 
 
+def _process_image(pid: int) -> str:
+    """进程号对应的可执行文件路径；查不到返回空串。"""
+    if pid <= 0:
+        return ""
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32),
+        ]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.OpenProcess(0x1000, 0, int(pid))      # QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ""
+        try:
+            size = ctypes.c_uint32(32768)
+            buffer = ctypes.create_unicode_buffer(size.value)
+            if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+                return ""
+            return buffer.value
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        return os.path.realpath(f"/proc/{int(pid)}/exe")
+    except OSError:
+        return ""
+
+
+def _same_file(a: str, b: str) -> bool:
+    """两个路径是不是同一个文件（大小写不敏感，Windows 上还要比短名）。"""
+    if not a or not b:
+        return False
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def _pid_is_tunnel(pid: int) -> bool:
+    """进程号对应的进程是不是**我们的**隧道程序。
+
+    PID 文件只记了一个数字，进程号是会被系统回收再分给别人的：隧道崩溃之后那个号可能
+    已经属于别的程序了。不核对身份就 `taskkill /T /F`，杀掉的可能是无关的进程树。
+    """
+    if not pid_alive(pid):
+        return False
+    image = _process_image(pid)
+    if not image:
+        # 查不到路径（权限不足）：宁可当它不是隧道，也不要去杀一个身份不明的进程。
+        return False
+    name = os.path.basename(image).lower()
+    return name.startswith("cloudflared") or _same_file(image, binary_path())
+
+
+def tunnel_state() -> str:
+    """隧道进程的状态：``"running"``（已核对是我们自己的）/ ``"unknown"``（进程号还活着但
+    身份不明）/ ``"stopped"``（没在跑或 PID 文件是空的）。"""
+    pid = read_pid()
+    if not pid:
+        return "stopped"
+    if _pid_is_tunnel(pid):
+        return "running"
+    return "unknown" if pid_alive(pid) else "stopped"
+
+
 def tunnel_running() -> bool:
-    """隧道进程还在跑吗（进程号 + 进程真的存在，两步都看）。"""
-    return pid_alive(read_pid())
+    """隧道进程还在跑吗（进程号 + 进程存在 + 身份对得上，三步都看）。"""
+    return tunnel_state() == "running"
 
 
 def start_tunnel(name: str) -> int:
@@ -1487,6 +1571,13 @@ def start_tunnel(name: str) -> int:
     binary = binary_path()
     if not binary:
         raise TunnelError("binary_missing")
+    state = tunnel_state()
+    if state == "running":
+        # 已经有隧道在跑：再起一个就是两个进程抢同一个配置和日志，PID 文件只记最新那个，
+        # 老的从此再也停不掉。
+        raise TunnelError("already_running", "隧道进程已经在跑，先把它停掉再起")
+    if state == "unknown":
+        raise TunnelError("already_running", "进程号文件指向一个身份不明的进程，请先在面板上手动处理")
     os.makedirs(paths.LOG_DIR, exist_ok=True)
     os.makedirs(paths.CLOUDFLARED_DIR, exist_ok=True)
     log = open(paths.CLOUDFLARED_LOG, "ab")
@@ -1506,22 +1597,42 @@ def start_tunnel(name: str) -> int:
 
 
 def stop_tunnel() -> bool:
-    """停掉隧道进程（连同它的子进程）；没在跑就返回 False。"""
+    """停掉隧道进程（连同它的子进程）；没在跑就返回 False。
+
+    只杀**身份核对过**的进程。杀不掉时保留 PID 文件并返回 False —— 以前是不管成没成功
+    都把 PID 文件删掉、还返回 True，面板以为停了，其实隧道还在对外开着，之后再也没法
+    从面板把它停掉。
+    """
     pid = read_pid()
-    if pid:
+    if not pid:
+        return False
+    if not _pid_is_tunnel(pid):
+        # 进程号已经不属于隧道了（被系统回收给了别的程序，或者进程早没了）：只把过期的
+        # PID 文件删掉，一个进程都不碰。
         try:
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
-                               capture_output=True, **_hidden_flags())
-            else:
-                os.killpg(os.getpgid(pid), signal.SIGTERM)
+            os.remove(PID_FILE)
         except OSError:
             pass
+        return False
+    try:
+        if os.name == "nt":
+            done = subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                                  capture_output=True, **_hidden_flags())
+            killed = done.returncode == 0
+        else:
+            os.killpg(os.getpgid(pid), signal.SIGTERM)
+            killed = True
+    except OSError:
+        killed = False
+    if not killed or pid_alive(pid):
+        # 没杀掉（比如进程属于另一个账户、被安全软件锁住）：保留 PID 文件，面板据此显示
+        # 「没能停下」，用户可以再试一次。
+        return False
     try:
         os.remove(PID_FILE)
     except OSError:
         pass
-    return bool(pid)
+    return True
 
 
 def _log_offset() -> int:
@@ -1735,7 +1846,15 @@ class MountJob:
         return self.snapshot()
 
     def start(self, domain: str) -> dict:
-        """开始挂载（后台线程里跑；重复点就重来一次）。"""
+        """开始挂载（后台线程里跑）。已经在挂载时直接返回现状，不再起第二个流程。
+
+        以前没有这道检查：连点两次「开始挂载」会跑两套流程，第二套把第一套的取消标记清掉、
+        进度状态抹掉，然后各自去建隧道、写解析、起隧道进程 —— 最后两个 cloudflared 抢
+        同一个配置，进度条来回乱跳。
+        """
+        with self._lock:
+            if self.state == "running":
+                return self.snapshot()
         self._cancel.clear()
         self.reset()
         self._set(state="running", domain=domain, started_at=time.time())
@@ -1774,6 +1893,17 @@ class MountJob:
                     self.steps[self.step] = "error"
             self.add_log(f"失败：{exc}")
             self._set(state="error", error="unknown", error_detail=str(exc))
+        finally:
+            # 不管怎么退出都要把授权那一步收干净：不然会留下一个还在等浏览器授权的
+            # `cloudflared tunnel login` 子进程和它的临时目录（里面是一份 cloudflared 副本），
+            # 每次失败泄漏一份。
+            login = self._login
+            self._login = None
+            if login is not None:
+                try:
+                    login.stop()
+                except Exception:                    # noqa: BLE001 —— 收尾失败不该盖掉真正的错误
+                    pass
 
     def _step_binary(self) -> None:
         self.begin_step("binary")
@@ -1867,9 +1997,11 @@ class MountJob:
         if self.cancelled():
             raise TunnelError("cancelled")
         offset = _log_offset()
-        if tunnel_running():
+        if tunnel_state() != "stopped":
             self.add_log("隧道进程已经在跑，先停掉再按新配置起")
-            stop_tunnel()
+            if not stop_tunnel():
+                # 停不掉就中止：接着起会变成两个隧道进程抢同一个配置，老的从此停不掉。
+                raise TunnelError("stop_failed", "旧隧道没能停下，请稍后在面板上再试一次")
         config_path = write_config(tunnel_uuid, domain)
         self.add_log(f"隧道配置已写入：{config_path}")
         pid = start_tunnel(tunnel_name)
@@ -1911,14 +2043,22 @@ def _version_key(version: str) -> tuple[int, ...]:
 
 
 def _rollback_binary(target: str, backup: str) -> None:
-    """把新文件拿掉、旧文件放回原位（尽力而为；失败也只记在日志里）。"""
+    """把新文件拿掉、旧文件放回原位。
+
+    回滚失败要**说出来**：以前失败也只记一行日志，上层照样告诉用户「已回滚到原版本」，
+    实际上磁盘上还是坏的新版本、备份也还在，用户下次点「重新启动」还是坏的。
+    """
     try:
         if os.path.isfile(target):
             os.remove(target)
         if backup and os.path.isfile(backup):
             os.replace(backup, target)
-    except OSError:
-        pass
+    except OSError as exc:
+        invalidate_version_cache()
+        raise TunnelError(
+            "rollback_failed",
+            f"回滚失败（{exc}）；旧版本备份还在 {backup or '（没有备份）'}，请手动处理",
+        ) from exc
     invalidate_version_cache()
 
 
@@ -2267,6 +2407,20 @@ class UpdateJob:
         for attempt in range(2):
             part = download_binary(self.set_download, self.cancelled, promote=False)
             self._set(download=None)
+            # **有摘要就先核对摘要，再执行它**：下面 version_of() 会把这个文件跑一遍拿
+            # 版本号，顺序反了等于在确认它可信之前先运行了它。摘要对不上就直接失败，
+            # 不重试（重试拿到的还是同一份不可信的文件）。
+            # 拿不到摘要时 download_binary 已经改成只从官方地址下载，这里不再因此整体
+            # 失败，只记一行日志。
+            expected = cached_latest_digest()
+            if expected and not _file_matches_digest(part, expected):
+                _drop_partial(part)
+                raise TunnelError(
+                    "update_failed",
+                    "下载的 cloudflared 和官方公布的校验值对不上，已放弃；请稍后再试",
+                )
+            if not expected:
+                self.add_log("拿不到官方校验值（已只从官方地址下载），跳过摘要核对")
             try:
                 os.replace(part, staging)
             except OSError as exc:
@@ -2352,11 +2506,14 @@ class UpdateJob:
                            f"cloudflared 已是最新版（{self.to_version}），没有改动")
 
     def _wait_for_exit(self, pid: int) -> None:
+        """等进程真的退出；5 秒还没退就抛错（Windows 上文件被占着时回滚会失败）。"""
         if not pid:
             return
         deadline = time.time() + 5
         while pid_alive(pid) and time.time() < deadline:
             time.sleep(0.2)
+        if pid_alive(pid):
+            raise TunnelError("stop_failed", "新版本隧道进程 5 秒内没退出，无法回滚")
 
     def _replace_with_retry(self, source: str, destination: str, label: str) -> None:
         last = None
@@ -2408,13 +2565,21 @@ class UpdateJob:
         if not _access.public_enabled():
             self.add_log("公网访问在更新期间被关闭，不再重新启动隧道")
             return
-        if tunnel_running():
+        if tunnel_state() != "stopped":
             pid = read_pid()
             self.add_log("先停掉没能连上的新版本隧道…")
-            stop_tunnel()
-            self._wait_for_exit(pid)
+            if not stop_tunnel():
+                raise TunnelError("stop_failed", "新版本隧道没能停下，无法回滚，请手动处理")
+            # 停成功了就不再死等：stop_tunnel 已经确认进程不在了。只有它说停了、进程却
+            # 还活着（极少见）才需要额外等几秒 —— Windows 上文件被占着时回滚会失败。
+            if pid_alive(pid):
+                self._wait_for_exit(pid)
         self.add_log("新版本没能连上 Cloudflare，回滚到原版本…")
-        _rollback_binary(target, backup)
+        try:
+            _rollback_binary(target, backup)
+        except TunnelError as exc:
+            # 回滚本身失败：如实告诉用户备份在哪，别让他以为已经换回去了。
+            raise TunnelError("rollback_failed", exc.detail) from exc
         old_ok = False
         if _access.public_enabled():
             old_ok = restart_tunnel(wait=True, log=self.add_log)
@@ -2547,16 +2712,23 @@ def start_mount(domain: str) -> tuple[bool, dict]:
     if UPDATE_JOB.snapshot()["running"]:
         JOB.fail("updating")
         return False, mount_status()
+    if JOB.snapshot()["running"]:
+        # 已经在挂载了：直接返回现状，不起第二套流程。
+        return False, mount_status()
     JOB.start(domain)
     return True, mount_status()
 
 
 def disable_public() -> dict:
-    """关掉公网访问：只停进程，域名和云端记录都留着。"""
+    """关掉公网访问：只停进程，域名和云端记录都留着。
+
+    隧道没停下来时**不**把配置写成「已关闭」：否则面板显示已关、实际进程还在把你的
+    8000 端口暴露在公网域名上。
+    """
     if JOB.snapshot()["running"]:
         JOB.cancel()
-    stop_tunnel()
-    _access.set_public_access(enabled=False)
+    if stop_tunnel() or tunnel_state() == "stopped":
+        _access.set_public_access(enabled=False)
     return mount_status()
 
 
@@ -2575,8 +2747,10 @@ def restart_tunnel(*, wait: bool = False, log=None) -> bool:
     if not tunnel_uuid:
         return False
     write_config(tunnel_uuid, domain)
-    if tunnel_running():
-        stop_tunnel()
+    if tunnel_state() != "stopped" and not stop_tunnel():
+        # 旧的停不掉就不能再起：两个进程会抢同一个配置，PID 文件只记最新那个，
+        # 老的从此再也停不掉。
+        raise TunnelError("stop_failed", "旧隧道没能停下，请稍后再试一次")
     offset = _log_offset()
     start_tunnel(name)
     if wait:

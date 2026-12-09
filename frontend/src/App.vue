@@ -19,13 +19,34 @@ const isScreenshotMode = location.pathname === '/screenshot'
 
 const activeConversation = ref(null)
 const searchHighlight = ref('')
-const jumpToSeq = ref(null)
+const jumpToMsgId = ref(null)
+// 群邀请卡「发消息」的并发保护。请求号挡住「先点的邀请卡被后点的盖掉」；
+// 选择标记挡住「用户已经自己点了别的会话，结果又被这个慢响应拽走」。
+let openConversationRequestId = 0
+let selectionEpoch = 0
 const mobileLayout = window.matchMedia('(max-width: 768px)')
 // 手机端还没选会话时直接展开会话列表，省一次点击
 const sidebarOpen = ref(true)
 const syncSidebarLayout = () => { sidebarOpen.value = !mobileLayout.matches || !activeConversation.value }
 mobileLayout.addEventListener('change', syncSidebarLayout)
 onUnmounted(() => mobileLayout.removeEventListener('change', syncSidebarLayout))
+// 侧栏 / 查找面板收放的过渡时长，跟 CSS 里的 --dur-panel-open 对齐
+const PANEL_ANIM_MS = 300
+// 过渡期间临时关掉毛玻璃：每帧重算一次大面积模糊，正是之前收起、展开卡顿的主因
+const panelsAnimating = ref(false)
+let panelsAnimTimer = 0
+function markPanelsAnimating() {
+  panelsAnimating.value = true
+  clearTimeout(panelsAnimTimer)
+  panelsAnimTimer = setTimeout(() => { panelsAnimating.value = false }, PANEL_ANIM_MS + 40)
+}
+onUnmounted(() => clearTimeout(panelsAnimTimer))
+// 只改状态，动画交给 CSS：桌面端收放会话栏的宽度，手机端平移整块面板
+function setSidebarOpen(open) {
+  if (sidebarOpen.value === open) return
+  markPanelsAnimating()
+  sidebarOpen.value = open
+}
 const searchOpen = ref(false)
 // 手机端点结果跳转后，查找面板只隐藏不卸载，再点"查找"能回到原来的结果
 const searchMounted = ref(false)
@@ -34,22 +55,41 @@ const insightsOpen = ref(false)
 // 工具栏里「数据统计截止至 …」：和弹窗顶部同一套规则，没有采集记录就不显示
 const cutoffLabelText = computed(() => cutoffLabel(activeConversation.value?.collected_at || 0))
 const readerLayout = ref(null)
+// 等两帧再改状态：先让面板以「收起」的姿态完成排版，展开时才知道从哪儿开始滑
+function nextFrames() {
+  return new Promise(resolve => {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(resolve))
+    else setTimeout(resolve, 16)
+  })
+}
+let searchToggleSeq = 0
 async function setSearchOpen(open) {
+  if (searchOpen.value === open) return
+  const seq = ++searchToggleSeq
   const list = readerLayout.value?.querySelector('.msg-list')
-  const bottom = list && list.scrollHeight - list.scrollTop - list.clientHeight < 2
+  // 面板占位一变，聊天区宽度跟着变、文字重新折行：先记住现在读到的位置，动画结束再补回来
+  const bottom = !!list && list.scrollHeight - list.scrollTop - list.clientHeight < 2
   const top = list?.getBoundingClientRect().top || 0
-  const anchor = list && [...list.querySelectorAll(':scope > .msg-item')].find(row => row.getBoundingClientRect().bottom > top)
+  const anchor = list && [...list.querySelectorAll(':scope > .msg-item')]
+    .find(row => row.getBoundingClientRect().bottom > top)
   const offset = anchor?.getBoundingClientRect().top
+  markPanelsAnimating()
+  if (open) {
+    searchMounted.value = true
+    await nextTick()
+    await nextFrames()
+    if (seq !== searchToggleSeq) return
+  }
   searchOpen.value = open
-  if (open) searchMounted.value = true
-  await nextTick()
-  if (!list?.isConnected) return
+  await new Promise(resolve => setTimeout(resolve, PANEL_ANIM_MS))
+  if (seq !== searchToggleSeq || !list?.isConnected) return
   if (bottom) list.scrollTop = list.scrollHeight - list.clientHeight
   else if (anchor?.isConnected) list.scrollTop += anchor.getBoundingClientRect().top - offset
 }
 function closeSearch() {
-  searchMounted.value = false
-  setSearchOpen(false)
+  setSearchOpen(false).then(() => {
+    if (!searchOpen.value) searchMounted.value = false
+  })
 }
 
 // Auth
@@ -207,28 +247,35 @@ function hydrateConversationMeta(convId) {
 }
 
 function selectConversation(conv) {
+  selectionEpoch++
   activeConversation.value = conv
   searchHighlight.value = ''
-  if (mobileLayout.matches) sidebarOpen.value = false
+  if (mobileLayout.matches) setSidebarOpen(false)
   if (conv?.conv_id && conv.spark_days === undefined) hydrateConversationMeta(conv.conv_id)
 }
 
 function onConversationDeleted(convId) {
   if (activeConversation.value?.conv_id === convId) {
+    selectionEpoch++
     activeConversation.value = null
   }
 }
 
 function navigateToMessage(item) {
+  selectionEpoch++
   activeConversation.value = {
     conv_id: item.conv_id,
     name: item.conv_name || '未知',
   }
   hydrateConversationMeta(item.conv_id)
   searchHighlight.value = item.search_query ?? ''
-  jumpToSeq.value = item.seq || null
+  jumpToMsgId.value = item.msg_id || null
   // 手机端查找面板盖住了聊天区，跳转后先收起它（覆盖层，不影响聊天区排版，无需滚动锚定）
-  if (mobileLayout.matches) searchOpen.value = false
+  if (mobileLayout.matches) {
+    searchToggleSeq++
+    markPanelsAnimating()
+    searchOpen.value = false
+  }
 }
 
 // 群邀请卡上的「发消息」：跳到被邀请的那个群。群名问后端要（卡片里带的是
@@ -236,10 +283,16 @@ function navigateToMessage(item) {
 // MessageList 只在确认归档过这个群时才画按钮。
 async function openConversation(conv) {
   if (!conv?.conv_id || activeConversation.value?.conv_id === conv.conv_id) return
+  const requestId = ++openConversationRequestId
+  const epoch = selectionEpoch
   try {
     const res = await fetch(`/api/conversations/${encodeURIComponent(conv.conv_id)}`)
     if (!res.ok) return
-    selectConversation(await res.json())
+    const detail = await res.json()
+    // 响应回来时已经不是最新那次请求，或者用户在这期间自己选过会话了：都不切，
+    // 否则一张慢卡的响应会把用户刚点开的会话拽走。
+    if (requestId !== openConversationRequestId || epoch !== selectionEpoch) return
+    selectConversation(detail)
   } catch {}
 }
 </script>
@@ -272,8 +325,8 @@ async function openConversation(conv) {
     </div>
   </div>
   <!-- Main app -->
-  <div v-else class="app-layout">
-    <div class="sidebar-overlay" :class="{ visible: sidebarOpen }" @click="sidebarOpen = false"></div>
+  <div v-else class="app-layout" :class="{ 'panels-animating': panelsAnimating }">
+    <div class="sidebar-overlay" :class="{ visible: sidebarOpen }" @click="setSidebarOpen(false)"></div>
     <div id="conversation-sidebar" class="app-sidebar" :class="{ open: sidebarOpen }" :inert="!sidebarOpen">
       <ConversationList
         :activeId="activeConversation?.conv_id"
@@ -283,7 +336,7 @@ async function openConversation(conv) {
     </div>
     <div class="app-main">
       <div class="app-toolbar">
-        <button class="sidebar-toggle" :aria-label="sidebarOpen ? '收起会话列表' : '展开会话列表'" :title="sidebarOpen ? '收起会话列表' : '展开会话列表'" :aria-expanded="sidebarOpen" aria-controls="conversation-sidebar" @click="sidebarOpen = !sidebarOpen">
+        <button class="sidebar-toggle" :aria-label="sidebarOpen ? '收起会话列表' : '展开会话列表'" :title="sidebarOpen ? '收起会话列表' : '展开会话列表'" :aria-expanded="sidebarOpen" aria-controls="conversation-sidebar" @click="setSidebarOpen(!sidebarOpen)">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
         </button>
         <div class="app-title">抖音聊天记录</div>
@@ -306,11 +359,11 @@ async function openConversation(conv) {
         <MessageList
           :conversation="activeConversation"
           :searchHighlight="searchHighlight"
-          :jumpToSeq="jumpToSeq"
-          @jumped="jumpToSeq = null"
+          :jumpToMsgId="jumpToMsgId"
+          @jumped="jumpToMsgId = null"
           @openConversation="openConversation"
         />
-        <div v-if="searchMounted && activeConversation" v-show="searchOpen" class="search-slot">
+        <div v-if="searchMounted && activeConversation" class="search-slot" :class="{ open: searchOpen }" :inert="!searchOpen">
           <SearchBar :convId="activeConversation.conv_id" :convName="activeConversation.name" @navigate="navigateToMessage" @close="closeSearch" />
         </div>
       </div>
@@ -329,26 +382,77 @@ async function openConversation(conv) {
 </template>
 
 <style scoped>
-/* Allocate the panel once; animate only its contents, without reflowing chat. */
-.search-slot > .search-panel { --panel-offset: 12px; animation: panel-enter .16s cubic-bezier(.2, 0, .2, 1); }
-.app-sidebar.open > :deep(.conv-list) { --panel-offset: -12px; animation: panel-enter .16s cubic-bezier(.2, 0, .2, 1); }
-@keyframes panel-enter {
-  from { opacity: .75; transform: translateX(var(--panel-offset)); }
-  to { opacity: 1; transform: translateX(0); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .search-slot > .search-panel, .app-sidebar.open > :deep(.conv-list) { animation: none; }
+/* 侧栏 / 查找面板收放：只改外层宽度，内容按固定宽度被裁切，聊天区平滑补位。
+   过渡期间临时摘掉毛玻璃 —— 大面积 backdrop-filter 每帧都要重算一次，是之前卡顿的主因。 */
+@media (prefers-reduced-motion: no-preference) {
+  .app-layout.panels-animating :deep(.conv-list),
+  .app-layout.panels-animating :deep(.search-panel) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 .reader-layout { display: flex; flex: 1; min-height: 0; overflow: hidden; position: relative; }
 .reader-layout > .msg-panel { min-width: 0; }
-.search-slot { flex: 0 0 320px; width: 320px; min-height: 0; overflow: hidden; }
+/* 查找面板：桌面端占位宽度从 0 长到 320px，面板自身固定 320px 宽，收放时被裁切而不是重排 */
+.search-slot {
+  --search-panel-width: 320px;
+  flex: 0 0 0;
+  width: 0;
+  min-height: 0;
+  overflow: hidden;
+  transition: flex-basis var(--dur-panel-close) var(--ease-panel-close),
+    width var(--dur-panel-close) var(--ease-panel-close);
+}
+.search-slot.open {
+  flex-basis: 320px;
+  width: 320px;
+  transition: flex-basis var(--dur-panel-open) var(--ease-panel-open),
+    width var(--dur-panel-open) var(--ease-panel-open);
+}
+/* 桌面端：查找面板自己也会跟着滑一段 + 淡入淡出，跟外层的收放同一节奏。
+   窄屏下面板是整块平移的浮层（见下面 800px 那段），这里不掺和。 */
+@media (min-width: 801px) {
+  .search-slot :deep(.search-panel) {
+    transform: translateX(calc(var(--panel-travel) * var(--search-panel-width)));
+    opacity: 0;
+    transition: transform var(--dur-panel-close) var(--ease-panel-close),
+      opacity var(--dur-panel-close) var(--ease-panel-close);
+  }
+  .search-slot.open :deep(.search-panel) {
+    transform: none;
+    opacity: 1;
+    transition: transform var(--dur-panel-open) var(--ease-panel-open),
+      opacity var(--dur-panel-open) var(--ease-panel-open);
+  }
+}
+/* 窄屏：面板压在聊天区上滑进滑出，聊天区宽度不变，不触发重排 */
 @media (max-width: 800px) {
-  .search-slot { position: absolute; inset: 0 0 0 auto; width: min(340px, 100%); z-index: 120; box-shadow: -8px 0 28px #0003; }
+  .search-slot,
+  .search-slot.open {
+    --search-panel-width: 100%;
+    position: absolute;
+    inset: 0 0 0 auto;
+    flex: none;
+    width: min(340px, 100%);
+    z-index: 120;
+    transform: translateX(100%);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform var(--dur-base) var(--ease-out), opacity var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
+  }
+  .search-slot.open {
+    transform: none;
+    opacity: 1;
+    pointer-events: auto;
+    box-shadow: -8px 0 28px #0003;
+  }
 }
 /* 手机竖屏：查找面板占满聊天区，不留一条看不清的聊天缝 */
 @media (max-width: 600px) {
-  .search-slot { width: 100%; box-shadow: none; }
+  .search-slot,
+  .search-slot.open { width: 100%; }
+  .search-slot.open { box-shadow: none; }
 }
 .search-toggle { padding: 6px 13px; background: var(--surface-soft); color: var(--text-secondary); border: 1px solid transparent; border-radius: 999px; font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
 .search-toggle:hover:not(:disabled) { color: var(--text-primary); background: color-mix(in srgb, var(--accent) 12%, transparent); }
@@ -369,16 +473,14 @@ async function openConversation(conv) {
 .login-box {
   text-align: center;
   padding: 40px;
-  background: linear-gradient(158deg,
-    color-mix(in srgb, var(--bg-secondary) 84%, transparent),
-    color-mix(in srgb, var(--bg-secondary) 66%, transparent));
-  -webkit-backdrop-filter: blur(26px) saturate(1.4);
-  backdrop-filter: blur(26px) saturate(1.4);
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   border-radius: 20px;
-  border: 1px solid var(--border-soft);
+  border: 1px solid var(--glass-ring);
   min-width: 300px;
   animation: login-in var(--dur-base) var(--ease-out) both;
-  box-shadow: 0 24px 64px -24px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--glass-shadow), var(--glass-sheen);
 }
 @keyframes login-in {
   from { opacity: 0; transform: translateY(10px) scale(0.985); }
@@ -402,7 +504,7 @@ async function openConversation(conv) {
 }
 .login-input {
   padding: 10px 14px;
-  border: 1px solid color-mix(in srgb, var(--text-primary) 12%, transparent);
+  border: 1px solid var(--glass-ring);
   border-radius: 10px;
   background: color-mix(in srgb, var(--bg-primary) 70%, transparent);
   color: var(--text-primary);
@@ -464,6 +566,44 @@ async function openConversation(conv) {
 .app-sidebar {
   width: var(--sidebar-width);
   flex-shrink: 0;
+  /* 会话列表保持固定宽度：外层宽度收放时只裁切，列表本身不跟着重排 */
+  --conv-list-width: var(--sidebar-width);
+}
+
+/* 桌面：收起时宽度收到 0，聊天区平滑补位，而不是整块突然消失。
+   宽度和面板内容各走一条过渡，但时长、曲线完全一致：外层收到 0 的同时，
+   列表自己也往左滑一段并淡出，看起来是「整个面板在动」，不是只有边框往里挤。 */
+@media (min-width: 769px) {
+  .app-sidebar {
+    flex: 0 0 var(--sidebar-width);
+    min-width: 0;
+    overflow: hidden;
+    transition: flex-basis var(--dur-panel-open) var(--ease-panel-open),
+      width var(--dur-panel-open) var(--ease-panel-open);
+  }
+  .app-sidebar :deep(.conv-list) {
+    transform: none;
+    opacity: 1;
+    transition: transform var(--dur-panel-open) var(--ease-panel-open),
+      opacity var(--dur-panel-open) var(--ease-panel-open);
+  }
+  .app-sidebar:not(.open) {
+    flex-basis: 0;
+    width: 0;
+    transition: flex-basis var(--dur-panel-close) var(--ease-panel-close),
+      width var(--dur-panel-close) var(--ease-panel-close);
+  }
+  .app-sidebar:not(.open) :deep(.conv-list) {
+    /* 位移只取面板宽度的一半，且跟宽度收缩用同一条曲线，永远不会露出空白 */
+    transform: translateX(calc(var(--panel-travel) * -1 * var(--sidebar-width)));
+    opacity: 0;
+    transition: transform var(--dur-panel-close) var(--ease-panel-close),
+      opacity var(--dur-panel-close) var(--ease-panel-close);
+  }
+  /* 只在真正滑动的那两百多毫秒里提示合成层，平时不常驻 */
+  .app-layout.panels-animating .app-sidebar :deep(.conv-list) {
+    will-change: transform, opacity;
+  }
 }
 
 .app-main {
@@ -582,10 +722,6 @@ async function openConversation(conv) {
   display: none;
 }
 
-@media (min-width: 769px) {
-  .app-sidebar:not(.open) { display: none; }
-}
-
 @media (max-width: 768px) {
   .sidebar-toggle {
     display: flex;
@@ -609,8 +745,12 @@ async function openConversation(conv) {
     transform: translateX(-100%);
     /* 窄屏上别把整屏占满：右边留一条，既能看见聊天内容也够点到遮罩来收起它 */
     width: min(320px, 86vw);
+    --conv-list-width: 100%;
     transition: transform var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
   }
+
+  /* 只在真正滑动的那 200 多毫秒里提示合成层，平时不常驻 */
+  .app-layout.panels-animating .app-sidebar { will-change: transform; }
 
   .app-sidebar.open {
     transform: translateX(0);
@@ -621,9 +761,9 @@ async function openConversation(conv) {
     display: block;
     position: fixed;
     inset: 0;
-    background: color-mix(in srgb, #05060a 44%, transparent);
-    -webkit-backdrop-filter: blur(4px);
-    backdrop-filter: blur(4px);
+    background: var(--mask-soft);
+    -webkit-backdrop-filter: blur(10px) saturate(1.2);
+    backdrop-filter: blur(10px) saturate(1.2);
     z-index: 999;
     opacity: 0;
     pointer-events: none;

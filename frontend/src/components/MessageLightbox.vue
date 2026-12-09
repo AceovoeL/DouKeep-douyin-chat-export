@@ -56,9 +56,9 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
 .lightbox-overlay {
   position: fixed; inset: 0; z-index: 9999;
   /* 大图前面垫一层磨砂：图片以外的地方是虚化的聊天记录，不是一块死黑 */
-  background: color-mix(in srgb, #05060a 64%, transparent);
-  -webkit-backdrop-filter: blur(20px) saturate(1.1);
-  backdrop-filter: blur(20px) saturate(1.1);
+  background: var(--mask-strong);
+  -webkit-backdrop-filter: blur(24px) saturate(1.25);
+  backdrop-filter: blur(24px) saturate(1.25);
   display: flex; align-items: center; justify-content: center;
   cursor: zoom-out;
 }

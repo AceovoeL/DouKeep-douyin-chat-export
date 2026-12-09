@@ -80,14 +80,18 @@ def test_remote_wrong_panel_password_counts_and_locks(remote, monkeypatch, temp_
     assert r.status_code == 429
 
 
-def test_remote_success_clears_the_guard(remote, monkeypatch, temp_db):
+def test_remote_success_does_not_clear_the_shared_guard(remote, monkeypatch, temp_db):
+    """输对面板密码只清这台设备自己的计数，全服务那本账不动。
+
+    以前是输对就把账本清零、锁也解开，主人自己登录一次等于替猜密码的人重置了机会。
+    """
     _set_panel_password(monkeypatch)
     remote.post("/api/auth/login", json={"password": "nope"})
     r = remote.post("/api/auth/login", json={"password": "panel"})
     assert r.status_code == 200
     token = r.json()["token"]
-    # 这本账清零了
-    assert access.guard(access.SCOPE_PANEL)["failures"] == 0
+    # 全服务那本账原样留着（面板上的「立即解锁」和改密码才会清它）
+    assert access.guard(access.SCOPE_PANEL)["failures"] == 1
     # 这台设备进了面板密码的信任设备名单
     assert len(access.list_devices(scope=access.SCOPE_PANEL)) == 1
     assert remote.get("/api/stats", headers={"Authorization": f"Bearer {token}"}).status_code == 200

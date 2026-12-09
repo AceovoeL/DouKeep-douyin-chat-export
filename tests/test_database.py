@@ -55,13 +55,13 @@ def test_before_seq_loads_older_chronological(temp_db):
     assert total == 5  # total is always the whole-conversation count
 
 
-def test_before_seq_zero_is_treated_as_no_param(temp_db):
-    # Documented quirk: `if before_seq:` truthiness → before_seq=0 falls through
-    # to the default (initial) branch rather than filtering seq < 0.
+def test_before_seq_zero_means_nothing_older(temp_db):
+    # before_seq=0 表示「比序号 0 更早的」，也就是没有 —— 返回空页。
+    # （以前用真值判断，传 0 会被当成「没传」，静默返回最新一页。）
     import backend.database as database
     _seed(temp_db)
     items, _ = database.get_messages("c1", page_size=100, before_seq=0)
-    assert [m["seq"] for m in items] == [1, 2, 3, 4, 5]
+    assert items == []
 
 
 def test_after_seq_zero_loads_from_beginning(temp_db):

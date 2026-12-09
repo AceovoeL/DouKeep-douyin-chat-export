@@ -153,40 +153,41 @@ def test_archive_hints_at_the_token_when_the_download_needs_one(tmp_path, monkey
     assert set(tried) == {""}, "没凭据时所有源都是匿名下载"
     assert "404" in out
     assert "只读 Token" in out
-    assert "没有 .git" in out
 
 
-def test_archive_candidates_try_mirrors_before_github():
-    """下载源顺序：国内镜像 → GitHub 官方 → 官方 API，只有最后那条带凭据。"""
+def test_archive_candidates_are_official_only():
+    """下载源只有 GitHub 官方和官方 API（后者带凭据），不用第三方镜像。"""
     slug = "AceovoeL/DouKeep-douyin-chat-export"
     sources = updater.archive_candidates(slug, "main", "tok")
 
-    assert len(sources) == len(updater.ARCHIVE_MIRRORS) + 2
-    assert all(name.endswith("镜像站")
-               for name, _url, _tok in sources[:len(updater.ARCHIVE_MIRRORS)])
-    for (name, url, _tok), prefix in zip(sources, updater.ARCHIVE_MIRRORS):
-        assert url == prefix + updater.archive_source_url(slug, "main")
-    assert [name for name, _url, _tok in sources[-2:]] == ["GitHub 官方", "GitHub 官方 API"]
-    assert [tok for _name, _url, tok in sources] == [False] * (len(sources) - 1) + [True]
+    assert [name for name, _url, _tok in sources] == ["GitHub 官方", "GitHub 官方 API"]
+    assert sources[0][1] == updater.archive_source_url(slug, "main")
+    assert [tok for _name, _url, tok in sources] == [False, True]
 
 
-def test_archive_uses_the_first_source_that_works(monkeypatch):
-    """第一个源就能下时不碰后面的源：换源只在真下不到时才发生。"""
+def test_archive_uses_official_sources_only(monkeypatch):
+    """代码包只从 GitHub 官方下载：不用第三方镜像（源码包没有官方摘要可校验）。"""
     seen: list = []
     monkeypatch.setattr(updater, "download_archive",
-                        lambda url, token="", label="", timeout=None: seen.append(label) or b"PK\x03\x04x")
+                        lambda url, token="", label="", timeout=None: seen.append((label, url)) or b"PK\x03\x04x")
 
     updater.download_code_archive("owner/repo", "main", "")
 
     assert len(seen) == 1
-    assert seen[0].endswith("镜像站")
+    assert seen[0][0] == "GitHub 官方"
+    assert seen[0][1].startswith("https://github.com/")
+    assert updater.ARCHIVE_MIRRORS == ()
 
 
 def test_archive_skips_a_source_whose_reply_is_not_a_zip(monkeypatch):
-    """镜像偶尔会回一页 HTML（限流）：认出来、换下一个源，绝不拿它去解压覆盖项目。"""
+    """官方地址偶尔会回一页 HTML（限流）：认出来、换下一个源，绝不拿它去解压覆盖项目。"""
     replies = [b"<html>rate limited</html>", b"PK\x03\x04ok"]
     monkeypatch.setattr(updater, "download_archive",
                         lambda url, token="", label="", timeout=None: replies.pop(0))
+    # 没填凭据时只有两条源（官方、官方 API 之外的兜底），够这个用例换一次
+    monkeypatch.setattr(updater, "archive_candidates",
+                        lambda slug, branch, token: [("GitHub 官方", "https://github.com/x.zip", False),
+                                                     ("GitHub 官方 API", "https://api.github.com/x.zip", False)])
 
     assert updater.download_code_archive("owner/repo", "main", "") == b"PK\x03\x04ok"
 
@@ -222,27 +223,11 @@ def test_archive_download_failure_is_reported(tmp_path, monkeypatch, capsys):
     assert "读取权限" in capsys.readouterr().out
 
 
-def test_git_worktree_uses_pull(tmp_path, monkeypatch):
-    repo = fake_repo(tmp_path, with_git=True)
-    seen: list[bool] = []
-    monkeypatch.setattr(updater, "REPO_ROOT", str(repo))
-    monkeypatch.setattr(updater, "git_available", lambda: True)
-    monkeypatch.setattr(updater, "update_code_via_git",
-                        lambda allow_dirty=False: (seen.append(allow_dirty), 0)[1])
-    monkeypatch.setattr(updater, "update_code_via_archive", lambda: pytest.fail("不该走下载"))
-    monkeypatch.setattr(updater, "install_and_build", lambda: 0)
-
-    assert updater.main([]) == 0
-    assert seen == [False]
-
-
-def test_git_dir_without_git_command_falls_back_to_archive(tmp_path, monkeypatch):
-    """有 .git 但这台机器没装 git：不能卡在 FileNotFoundError 上，得走下载。"""
+def test_update_always_uses_the_archive_even_with_git(tmp_path, monkeypatch):
+    """目录里有 .git 也照样走「下载代码包覆盖」—— 更新只有这一条路。"""
     repo = fake_repo(tmp_path, with_git=True)
     calls: list[str] = []
     monkeypatch.setattr(updater, "REPO_ROOT", str(repo))
-    monkeypatch.setattr(updater, "git_available", lambda: False)
-    monkeypatch.setattr(updater, "update_code_via_git", lambda allow_dirty=False: pytest.fail("没有 git 命令"))
     monkeypatch.setattr(updater, "update_code_via_archive", lambda: (calls.append("archive"), 0)[1])
     monkeypatch.setattr(updater, "install_and_build", lambda: 0)
 
@@ -250,18 +235,15 @@ def test_git_dir_without_git_command_falls_back_to_archive(tmp_path, monkeypatch
     assert calls == ["archive"]
 
 
-def test_archive_flag_overrides_git(tmp_path, monkeypatch):
-    """--archive 是分叉时的手动逃生口：有 .git 也照样用下载覆盖。"""
+def test_old_flags_are_still_accepted(tmp_path, monkeypatch):
+    """老面板还会带 --allow-dirty / --archive 调本脚本：不能因为不认参数就报错。"""
     repo = fake_repo(tmp_path, with_git=True)
-    calls: list[str] = []
     monkeypatch.setattr(updater, "REPO_ROOT", str(repo))
-    monkeypatch.setattr(updater, "git_available", lambda: True)
-    monkeypatch.setattr(updater, "update_code_via_git", lambda allow_dirty=False: pytest.fail("不该走 git"))
-    monkeypatch.setattr(updater, "update_code_via_archive", lambda: (calls.append("archive"), 0)[1])
+    monkeypatch.setattr(updater, "update_code_via_archive", lambda: 0)
     monkeypatch.setattr(updater, "install_and_build", lambda: 0)
 
+    assert updater.main(["--allow-dirty"]) == 0
     assert updater.main(["--archive"]) == 0
-    assert calls == ["archive"]
 
 
 def test_update_code_failure_skips_install_and_build(tmp_path, monkeypatch):

@@ -389,67 +389,10 @@ def test_token_present_but_no_repo_access(monkeypatch, token_file):
     assert "Token" in payload["error"]
 
 
-# ── git 侧的凭据注入 ──
-
-def test_git_env_injects_credential_helper(monkeypatch, token_file):
-    github_auth.save(TOKEN)
-    monkeypatch.setattr(cp, "_remote_repository", lambda: version.REPOSITORY_URL)
-    monkeypatch.setattr(cp, "_CREDENTIAL_HELPER_SCRIPT", __file__)   # 存在即可
-
-    env = cp._git_env(with_token=True)
-
-    assert env is not None
-    assert env["DSH_GIT_TOKEN"] == TOKEN
-    assert env["GIT_CONFIG_KEY_0"] == "credential.helper"
-    assert "git_credential" in env["GIT_CONFIG_VALUE_0"] or __file__ in env["GIT_CONFIG_VALUE_0"]
-    assert env["GIT_TERMINAL_PROMPT"] == "0"
-
-
-def test_git_env_without_token_is_none(token_file):
-    assert cp._git_env(with_token=True) is None
-
-
-def test_git_env_skips_token_for_ssh_remote(monkeypatch, token_file):
-    github_auth.save(TOKEN)
-    monkeypatch.setattr(cp, "_remote_repository", lambda: "git@github.com:AceovoeL/x.git")
-    assert cp._git_env(with_token=True) is None
-
-
-def test_git_run_keeps_the_parent_environment_when_prompts_are_off(monkeypatch, tmp_path):
-    """关 git 交互提示的两个变量要叠加在父进程环境上，不能整个替换掉它。
-
-    以前这里给子进程的环境只有 ``GIT_TERMINAL_PROMPT`` / ``GIT_ASKPASS``（子进程的
-    环境是被整个替换的），Windows 上 git 因此丢掉 SystemRoot，连 github.com 都解析
-    不了（"Could not resolve host: github.com"），检查更新就被误报成「需要私有仓库
-    凭据」—— 仓库其实早就公开了。
-    """
-    (tmp_path / ".git").mkdir()
-    monkeypatch.setattr(cp._version, "REPO_ROOT", str(tmp_path))
-    monkeypatch.setenv("DSH_ENV_PROBE", "kept")
-    seen: dict = {}
-
-    class Result:
-        returncode = 0
-        stdout = ""
-        stderr = ""
-
-    def fake_run(command, **kwargs):
-        seen["command"] = command
-        seen.update(kwargs)
-        return Result()
-
-    monkeypatch.setattr(cp.subprocess, "run", fake_run)
-
-    assert cp._git_run(["status"], prompt_off=True) is not None
-    assert seen["env"]["DSH_ENV_PROBE"] == "kept"        # 父进程的环境还在
-    assert seen["env"]["GIT_TERMINAL_PROMPT"] == "0"     # 提示仍然关着
-    assert seen["env"]["GIT_ASKPASS"] == ""
-
-
 # ── 存过就一直用：没有额外的开关再把它关掉 ────────────────────────────────
 #
-# 「私有仓库凭据」保存后就一直参与检查更新和一键更新，git 也拿得到凭据助手；
-# 要停用只有凭据框右边的「清除」一条路。
+# 「私有仓库凭据」保存后就一直参与检查更新和下载代码包；要停用只有凭据框右边的
+# 「清除」一条路。
 
 def test_saved_token_is_used_without_any_extra_switch(monkeypatch, token_file):
     seen = {}
@@ -460,12 +403,10 @@ def test_saved_token_is_used_without_any_extra_switch(monkeypatch, token_file):
 
     monkeypatch.setattr(cp.urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(cp, "_remote_repository", lambda: version.REPOSITORY_URL)
-    monkeypatch.setattr(cp, "_CREDENTIAL_HELPER_SCRIPT", __file__)
     github_auth.save(TOKEN)
 
     cp._github_json("https://api.github.com/user")
 
     assert seen["headers"]["authorization"] == f"Bearer {TOKEN}"
     assert cp._github_token() == TOKEN
-    assert cp._git_env(with_token=True) is not None, "git 要拿得到凭据助手"
 
