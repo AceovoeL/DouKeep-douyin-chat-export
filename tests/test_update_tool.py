@@ -176,7 +176,7 @@ def test_archive_uses_official_sources_only(monkeypatch):
     assert len(seen) == 1
     assert seen[0][0] == "GitHub 官方"
     assert seen[0][1].startswith("https://github.com/")
-    assert updater.ARCHIVE_MIRRORS == ()
+    assert not hasattr(updater, "ARCHIVE_MIRRORS"), "不该再留第三方镜像列表"
 
 
 def test_archive_skips_a_source_whose_reply_is_not_a_zip(monkeypatch):

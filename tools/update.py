@@ -109,19 +109,20 @@ def vite_available() -> bool:
 #: GitHub API 的仓库接口前缀
 GITHUB_API = "https://api.github.com"
 
-#: 代码包**只从 GitHub 官方下载**（不再用第三方镜像）。
+#: 代码包**只从 GitHub 官方下载**，不用任何第三方镜像。
 #:
-#: 源码包没有官方公布的校验值，镜像给什么就只能信什么；以前唯一的检查是「开头两个字节
-#: 是 PK」，然后整棵树覆盖到项目根、更新完自动重启执行 —— 镜像被劫持就等于让别人在
-#: 你的电脑上跑代码。官方地址至少是原站。代价是国内直连慢时这一步会失败，可以手动下载。
-ARCHIVE_MIRRORS: tuple[str, ...] = ()
-
-#: 下载代码包的超时时间（秒）。代码包只有几 MB，是国内网络最容易卡的一步。
+#: 源码包没有官方公布的校验值，镜像给什么就只能信什么；而这份代码下载完会覆盖到项目根、
+#: 更新完还会自动重启执行。所以下载地址只有 GitHub 官方这一家，慢一点认了。
+#:
+#: 下载代码包的超时时间（秒）。代码包只有几 MB，国内直连最坏也就一两分钟。
 DOWNLOAD_TIMEOUT = 180
 
-#: 试镜像时每个源最多等这么久（秒）：镜像连不上要赶紧换下一个，别让人对着卡住的进度条。
-#: 放宽到 25 秒是因为慢的那个镜像实测要十几秒才回第一个字节。
-MIRROR_TIMEOUT = 25
+#: 同一个地址最多试几次。`10054 远程主机强迫关闭了一个现有的连接` 这类断法在国内
+#: 直连 GitHub 时很常见，隔两秒重试一次往往就过了 —— 比直接判失败、让用户自己再点一次好。
+DOWNLOAD_ATTEMPTS = 2
+
+#: 两次尝试之间等多久（秒）。
+DOWNLOAD_RETRY_DELAY = 2.0
 
 #: 下载时每次读多少字节
 DOWNLOAD_CHUNK = 64 * 1024
@@ -161,13 +162,13 @@ def api_archive_url(slug: str, branch: str) -> str:
 def archive_candidates(slug: str, branch: str, token: str) -> list[tuple[str, str, bool]]:
     """按尝试顺序给出 (名字, 地址, 能否带凭据)。
 
-    只有 GitHub 官方地址（源码包没有官方公布的校验值，第三方镜像给什么就只能信什么）。
-    最后一条是官方 API 的 zipball，只有它认凭据 —— 私有仓库靠它，公开仓库基本轮不到。
+    只用 GitHub 官方的两个地址：
+    1. `github.com` 的分支代码包（公开仓库匿名就能下）；
+    2. `api.github.com` 的 zipball —— 唯一认凭据的地址，只有填了 Token 才轮到它
+       （私有仓库靠它，公开仓库基本用不上）。
+    没有第三方镜像，也不打算加：下载下来的代码会被直接执行，来源只能是 GitHub 自己。
     """
-    official = archive_source_url(slug, branch)
-    sources = [(f"{prefix.split('//', 1)[-1].rstrip('/')} 镜像站", prefix + official, False)
-               for prefix in ARCHIVE_MIRRORS]
-    sources.append(("GitHub 官方", official, False))
+    sources = [("GitHub 官方", archive_source_url(slug, branch), False)]
     if token:
         sources.append(("GitHub 官方 API", api_archive_url(slug, branch), True))
     return sources
@@ -359,44 +360,62 @@ def version_on_disk() -> str:
     return found.group(1) if found else version.VERSION
 
 
+class ArchiveDownloadError(RuntimeError):
+    """GitHub 官方地址一个都没拿到代码包（网络不通 / 超时 / 回来的不是 zip）。"""
+
+
 def download_code_archive(slug: str, branch: str, token: str) -> bytes:
-    """挨个下载源试过去，第一个拿到完整代码包的就用；全都不行才报错。
+    """从 GitHub 官方下载代码包，拿到完整 zip 就返回；实在拿不到才报错。
 
-    顺序见 ``archive_candidates``：国内镜像 → GitHub 官方 → 官方 API（带凭据）。
-    某个源超时、报错、或者回的根本不是 zip（有的镜像限流时回一页 HTML），都只打印一行
-    换下一个，所以「镜像挂了」不会让更新做不成，最差也就是比平时慢一点。
-
-    全都失败时把最后一次的错误往上抛：如果那是 401 / 403 / 404，调用方就能顺着
-    ``archive_auth_hint`` 提示「去哪儿填 Token」。
+    顺序见 ``archive_candidates``：官方分支代码包 → 官方 API（填了 Token 才有这一步）。
+    每一步都会重试 ``DOWNLOAD_ATTEMPTS`` 次，日志里写清楚「正在试第几次」——
+    日志只能说真话：没有第二个地址可用时就直说下载失败，不再写「换下一个下载源」。
     """
+    candidates = archive_candidates(slug, branch, token)
     failures: list[str] = []
     last_error: Exception | None = None
-    for name, url, usable_token in archive_candidates(slug, branch, token):
-        try:
-            data = download_archive(
-                url,
-                token if usable_token else "",
-                name,
-                timeout=DOWNLOAD_TIMEOUT if usable_token else MIRROR_TIMEOUT,
-            )
-        except urllib.error.HTTPError as exc:
-            last_error = exc
-            failures.append(f"{name} 返回 HTTP {exc.code}")
-            print(f"[-] {name}返回 HTTP {exc.code}，换下一个下载源", flush=True)
+    for index, (name, url, usable_token) in enumerate(candidates):
+        has_next = index + 1 < len(candidates)
+        for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+            try:
+                data = download_archive(url, token if usable_token else "", name,
+                                        timeout=DOWNLOAD_TIMEOUT)
+            except urllib.error.HTTPError as exc:
+                last_error = exc
+                failures.append(f"{name} 返回 HTTP {exc.code}")
+                print(f"[-] {name}返回 HTTP {exc.code}", flush=True)
+                # 4xx 里除了限流（429）、超时（408）都是「再试也没用」：凭据不对、仓库没有
+                if exc.code < 500 and exc.code not in (408, 429):
+                    break
+                if attempt < DOWNLOAD_ATTEMPTS and _wait_before_retry(name, attempt):
+                    continue
+                break
+            except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
+                last_error = exc
+                failures.append(f"{name} 连不上")
+                print(f"[-] {name}连不上（{exc}）", flush=True)
+                if attempt < DOWNLOAD_ATTEMPTS and _wait_before_retry(name, attempt):
+                    continue
+                break
+            if not data.startswith(b"PK"):
+                failures.append(f"{name} 返回的不是代码包")
+                print(f"[-] {name}返回的不是代码包", flush=True)
+                break
+            return data
+        if has_next:
+            print(f"[i] 换成{candidates[index + 1][0]}再试", flush=True)
             continue
-        except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
-            last_error = exc
-            failures.append(f"{name} 连不上")
-            print(f"[-] {name}连不上（{exc}），换下一个下载源", flush=True)
-            continue
-        if not data.startswith(b"PK"):
-            failures.append(f"{name} 返回的不是代码包")
-            print(f"[-] {name}返回的不是代码包，换下一个下载源", flush=True)
-            continue
-        return data
     if isinstance(last_error, urllib.error.HTTPError):
         raise last_error
-    raise urllib.error.URLError("所有下载源都不可用：" + "；".join(failures))
+    raise ArchiveDownloadError("；".join(failures) or "连不上 GitHub")
+
+
+def _wait_before_retry(name: str, attempt: int) -> bool:
+    """重试前等一会儿并说明原因；返回 True 表示可以接着试。"""
+    print(f"[i] {name}这次没连上，{DOWNLOAD_RETRY_DELAY:.0f} 秒后重试"
+          f"（第 {attempt + 1}/{DOWNLOAD_ATTEMPTS} 次）", flush=True)
+    time.sleep(DOWNLOAD_RETRY_DELAY)
+    return True
 
 
 def archive_auth_hint() -> str:
@@ -427,7 +446,7 @@ def update_code_via_archive() -> int:
         if exc.code in (401, 403, 404):
             return fail(f"下载失败（HTTP {exc.code}）：{archive_auth_hint()}，或手动下载最新代码覆盖本目录")
         return fail(f"下载失败（HTTP {exc.code}），请稍后重试")
-    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+    except (ArchiveDownloadError, OSError, TimeoutError) as exc:
         return fail(f"下载失败：{exc} —— 检查网络后重试")
     # 下载进度和「下载完成」都由 download_archive 自己打（它才知道总大小和耗时）
 

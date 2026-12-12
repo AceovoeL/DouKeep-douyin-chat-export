@@ -19,7 +19,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 #: 本项目当前版本（发版时手写的号，不跟 commit 数挂钩）。
 #: 2026-10-03 迁到新仓库 DouKeep-douyin-chat-export（从空仓库重开、旧历史不带过去），
 #: 版本号随新仓库从 1.0.0 重新开始。
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 
 #: 老换算表按 1.x 写（1.0.0 → 1.9.9），现在只给 version_string / commit_count_for 用；
 #: 版本比较走 version_key，跨大版本号（比如 2.0.0）也能正常比大小。

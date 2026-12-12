@@ -112,6 +112,21 @@
   /* 遮罩：浮层背后压暗 + 虚化，越靠上的层越重 */
   --mask-strong: color-mix(in srgb, #05060a 52%, transparent);
   --mask-soft: color-mix(in srgb, #05060a 36%, transparent);
+
+  /* 弹窗卡片：不透明的实底、18px 圆角、不描边。
+     深色皮肤是深纸面，浅色皮肤在下面的 [data-theme] 里换成米白纸面。 */
+  --dialog-bg: #1b1e25;
+  --dialog-title: #eef0f4;
+  --dialog-text: #b6bac4;
+  --dialog-hint: #838893;
+  --dialog-divider: color-mix(in srgb, #ffffff 10%, transparent);
+  --dialog-cancel-bg: color-mix(in srgb, #ffffff 9%, transparent);
+  --dialog-cancel-bg-hover: color-mix(in srgb, #ffffff 16%, transparent);
+  --dialog-cancel-fg: #eef0f4;
+  --dialog-danger: #f2453a;
+  --dialog-danger-hover: #e0352b;
+  --dialog-shadow: 0 30px 72px -32px rgba(0, 0, 0, 0.68);
+  --dialog-mask: color-mix(in srgb, #05060a 52%, transparent);
 }
 
 /* 皮肤：微信绿 */
@@ -152,6 +167,22 @@
   --scrollbar-thumb: #c0c0c0;
   --scrollbar-track: transparent;
   --price-color: #d8234a;
+}
+
+/* 浅色皮肤：弹窗换成米白纸面，标题近黑、正文深灰，取消按钮是淡灰实底 */
+[data-theme="light"], [data-theme="wechat"] {
+  --dialog-bg: #f8f8f6;
+  --dialog-title: #14161a;
+  --dialog-text: #41454b;
+  --dialog-hint: #93969e;
+  --dialog-divider: color-mix(in srgb, #16181d 9%, transparent);
+  --dialog-cancel-bg: #e7e7e5;
+  --dialog-cancel-bg-hover: #dbdbd9;
+  --dialog-cancel-fg: #22252a;
+  --dialog-danger: #f2453a;
+  --dialog-danger-hover: #e0352b;
+  --dialog-shadow: 0 26px 60px -22px rgba(16, 18, 22, 0.45);
+  --dialog-mask: color-mix(in srgb, #10141a 34%, transparent);
 }
 
 /* 皮肤：暖棕 */

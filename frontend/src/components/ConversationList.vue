@@ -440,7 +440,7 @@ onMounted(() => {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: var(--mask-strong);
+  background: var(--dialog-mask);
   -webkit-backdrop-filter: blur(18px) saturate(1.3);
   backdrop-filter: blur(18px) saturate(1.3);
   display: flex;
@@ -451,15 +451,16 @@ onMounted(() => {
 }
 
 .modal-box {
-  background: var(--glass-bg);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  color: var(--text-primary);
-  border: 1px solid var(--glass-ring);
+  /* 浅色毛玻璃：背后透出一点虚化的页面，正文照样清楚；不描边 */
+  background: color-mix(in srgb, var(--dialog-bg) 92%, transparent);
+  -webkit-backdrop-filter: blur(26px) saturate(1.4);
+  backdrop-filter: blur(26px) saturate(1.4);
+  color: var(--dialog-title);
+  border: 0;
   border-radius: 18px;
-  min-width: 320px;
-  max-width: 90vw;
-  box-shadow: var(--glass-shadow), var(--glass-sheen);
+  width: min(420px, 90vw);
+  min-width: 300px;
+  box-shadow: var(--dialog-shadow);
   overflow: hidden;
 }
 
@@ -479,18 +480,18 @@ onMounted(() => {
 }
 
 .modal-title {
-  padding: 16px 20px;
+  padding: 24px 24px 12px;
   font-size: 16px;
-  font-weight: 600;
-  color: var(--text-primary);
-  border-bottom: 1px solid var(--glass-ring);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--dialog-title);
 }
 
 .modal-body {
-  padding: 20px;
-  font-size: 14px;
-  color: var(--text-primary);
-  line-height: 1.6;
+  padding: 0 24px;
+  font-size: 13.5px;
+  color: var(--dialog-text);
+  line-height: 1.65;
 }
 .modal-body strong {
   color: var(--accent);
@@ -498,14 +499,15 @@ onMounted(() => {
 }
 .modal-sub {
   margin-top: 8px;
-  font-size: 12px;
-  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--dialog-hint);
 }
 
 .modal-actions {
   display: flex;
   gap: 10px;
-  padding: 12px 20px 18px;
+  padding: 22px 24px 20px;
   justify-content: flex-end;
 }
 .btn {
@@ -514,10 +516,10 @@ onMounted(() => {
   justify-content: center;
   gap: 6px;
   padding: 8px 18px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  font-size: 14px;
-  font-weight: 500;
+  border: 0;
+  border-radius: 9px;
+  font-size: 13.5px;
+  font-weight: 600;
   cursor: pointer;
   transition: filter 0.15s, background 0.15s, transform 0.15s var(--ease-out);
 }
@@ -528,21 +530,20 @@ onMounted(() => {
   opacity: 0.6;
   cursor: not-allowed;
 }
-/* 按钮不再用实心底 + 硬边框：半透明的一层，压在毛玻璃上才像同一种材料 */
+/* 次要按钮：一层淡灰实底表示可点，不描边；危险按钮是干净的红色实底 */
 .btn-cancel {
-  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
-  color: var(--text-primary);
+  background: var(--dialog-cancel-bg);
+  color: var(--dialog-cancel-fg);
 }
 .btn-cancel:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
+  background: var(--dialog-cancel-bg-hover);
 }
 .btn-danger {
-  background: linear-gradient(180deg, #f0505b, #dc3b46);
+  background: var(--dialog-danger);
   color: #fff;
-  box-shadow: 0 8px 18px -10px rgba(220, 59, 70, 0.9);
 }
 .btn-danger:hover:not(:disabled) {
-  background: linear-gradient(180deg, #f6636d, #e2434e);
+  background: var(--dialog-danger-hover);
 }
 
 /* ── 手机：抽屉里一行行拉开一点，手指点得准，也不会误碰 ──

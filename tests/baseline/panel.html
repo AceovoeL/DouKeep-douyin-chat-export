@@ -563,32 +563,79 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 #loginOverlay { position: fixed; inset: 0; z-index: 9999; background: var(--bg); display: flex; align-items: center; justify-content: center; }
 
 /* ── Confirmation modal ── */
+/* 确认/提示类弹窗：一块纸面卡片（实底、18px 圆角、不描边），
+   标题 + 正文 + 右下角按钮。次要按钮用淡灰实底表示可点，不描白边。 */
+:root, [data-theme="dark"], [data-theme="ocean"], [data-theme="purple"], [data-theme="custom"] {
+  --dialog-bg: #1b1e25;
+  --dialog-title: #eef0f4;
+  --dialog-text: #b6bac4;
+  --dialog-hint: #838893;
+  --dialog-icon-bg: color-mix(in srgb, #ffffff 9%, transparent);
+  --dialog-icon-fg: #d6dae2;
+  --dialog-cancel-bg: color-mix(in srgb, #ffffff 9%, transparent);
+  --dialog-cancel-bg-hover: color-mix(in srgb, #ffffff 16%, transparent);
+  --dialog-cancel-fg: #eef0f4;
+  --dialog-danger: #f2453a;
+  --dialog-shadow: 0 30px 72px -32px rgba(0, 0, 0, 0.68);
+  --dialog-mask: color-mix(in srgb, #05060a 52%, transparent);
+}
+[data-theme="light"] {
+  --dialog-bg: #f8f8f6;
+  --dialog-title: #14161a;
+  --dialog-text: #41454b;
+  --dialog-hint: #93969e;
+  --dialog-icon-bg: color-mix(in srgb, #16181d 7%, transparent);
+  --dialog-icon-fg: #4d5157;
+  --dialog-cancel-bg: #e7e7e5;
+  --dialog-cancel-bg-hover: #dbdbd9;
+  --dialog-cancel-fg: #22252a;
+  --dialog-danger: #f2453a;
+  --dialog-shadow: 0 26px 60px -22px rgba(16, 18, 22, 0.45);
+  --dialog-mask: color-mix(in srgb, #10141a 34%, transparent);
+}
 .confirm-modal {
   position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center;
-  padding: 24px; background: rgba(15, 16, 20, 0.58);
-  backdrop-filter: blur(4px); animation: modalFadeIn 0.16s ease-out;
+  padding: 24px; background: var(--dialog-mask);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  backdrop-filter: blur(18px) saturate(1.3);
+  animation: modalFadeIn 0.16s ease-out;
 }
 .confirm-modal[hidden] { display: none; }
 /* 通用确认框永远压在最上面：它可能是从别的弹窗里弹出来的（比如挂载弹窗里的风险确认），
    跟那些弹窗同一层级的话会被盖住，按钮点都点不到。 */
 #confirmModal { z-index: 10050; }
 .confirm-dialog {
-  width: min(470px, 100%); padding: 22px; background: var(--bg2);
-  border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 18px 60px rgba(0,0,0,0.28);
+  width: min(430px, 100%); padding: 24px 24px 20px;
+  /* 一块浅色毛玻璃：透出一点背后的页面，正文仍然清楚；不描边 */
+  background: color-mix(in srgb, var(--dialog-bg) 92%, transparent);
+  -webkit-backdrop-filter: blur(26px) saturate(1.4);
+  backdrop-filter: blur(26px) saturate(1.4);
+  border: 0; border-radius: 18px; box-shadow: var(--dialog-shadow);
   animation: modalSlideIn 0.18s ease-out;
   /* 弹窗再高也不许顶出屏幕（窗口矮、字号放大时最容易撞上）：超出部分自己滚，
      不然上下两头会被屏幕切掉 —— 标题看不见、按钮也点不到。 */
   max-height: calc(100vh - 48px); overflow-y: auto;
 }
-.confirm-head { display: flex; align-items: flex-start; gap: 13px; }
-.confirm-icon {
-  width: 36px; height: 36px; flex: 0 0 auto; display: grid; place-items: center;
-  border-radius: 11px; color: var(--yellow); background: var(--yellow-bg);
-  font-size: 19px; font-weight: 800;
+.confirm-head { display: flex; align-items: flex-start; gap: 12px; }
+/* 确认框不再摆图标块：标题直接起头，卡片更干净，字也更好读 */
+.confirm-icon { display: none; }
+.confirm-title { color: var(--dialog-title); font-size: 16px; font-weight: 700; line-height: 1.4; }
+.confirm-message { margin-top: 10px; color: var(--dialog-text); font-size: 13px; line-height: 1.7; white-space: pre-line; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
+/* 弹窗里的按钮：取消 = 淡灰实底（无描边），危险操作 = 红底，主要操作 = 主题色 */
+.confirm-dialog .btn {
+  border: 0; border-radius: 9px; padding: 8px 20px; box-shadow: none; font-weight: 600;
 }
-.confirm-title { padding-top: 2px; color: var(--text); font-size: 15px; font-weight: 700; }
-.confirm-message { margin-top: 8px; color: var(--text2); font-size: 13px; line-height: 1.7; white-space: pre-line; }
-.confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 21px; }
+.confirm-dialog .btn-outline {
+  background: var(--dialog-cancel-bg); color: var(--dialog-cancel-fg); border: 0;
+}
+.confirm-dialog .btn-outline:hover:not(:disabled) {
+  background: var(--dialog-cancel-bg-hover); color: var(--dialog-cancel-fg); border: 0;
+}
+.confirm-dialog .btn-danger { background: var(--dialog-danger); color: #fff; }
+.confirm-dialog .btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dialog-danger) 86%, #000);
+}
 @keyframes modalFadeIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes modalSlideIn { from { opacity: 0; transform: translateY(5px) scale(0.98); } to { opacity: 1; transform: none; } }
 
@@ -1538,13 +1585,13 @@ select:focus, input:focus, textarea:focus { box-shadow: var(--ring); }
 .ov-bar-fill { background: linear-gradient(90deg, var(--accent), var(--accent2)); }
 .kv-row { padding: 10px 0; }
 
-/* 弹窗：更深的浮层阴影 + 柔和模糊背景 */
-.confirm-modal, .ap-modal {
+/* 设置/选择类弹窗（.ap-modal）：更深的浮层阴影 + 柔和模糊背景 */
+.ap-modal {
   background: color-mix(in srgb, #05060a 58%, transparent);
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
 }
-.confirm-dialog, .ap-modal-dialog {
+.ap-modal-dialog {
   border-radius: 18px; border-color: transparent;
   box-shadow: 0 32px 84px -34px rgba(0, 0, 0, 0.72);
   background: var(--surface-grad);
@@ -1723,15 +1770,13 @@ select, input[type=text], input[type=password], textarea {
   background: color-mix(in srgb, var(--bg3) 58%, transparent);
 }
 
-/* 弹窗：遮罩再模糊一档，对话框本身是一块更浓的玻璃 */
-.confirm-modal, .ap-modal {
+/* 设置/选择类弹窗：遮罩再模糊一档，对话框本身是一块更浓的玻璃 */
+.ap-modal {
   background: color-mix(in srgb, #05060a 44%, transparent);
   -webkit-backdrop-filter: blur(12px) saturate(1.2);
   backdrop-filter: blur(12px) saturate(1.2);
 }
-/* 弹窗是要读字的地方：底色比卡片厚一档，毛玻璃只透一点背景色，不把正文糊掉。
-   次要按钮（「取消」这类）不再描一圈边 —— 玻璃上那道细白线最难看，用淡底表达可点就够。 */
-.confirm-dialog, .ap-modal-dialog {
+.ap-modal-dialog {
   background: linear-gradient(158deg,
     color-mix(in srgb, var(--bg2) 94%, transparent),
     color-mix(in srgb, var(--bg2) 84%, transparent));
@@ -1741,13 +1786,11 @@ select, input[type=text], input[type=password], textarea {
   box-shadow: 0 40px 96px -46px rgba(0, 0, 0, 0.8),
               inset 0 1px 0 var(--glass-rim);
 }
-.confirm-dialog .btn-outline,
 .ap-modal-dialog .btn-outline {
   border-color: transparent;
   background: color-mix(in srgb, var(--text) 8%, transparent);
   color: var(--text);
 }
-.confirm-dialog .btn-outline:hover:not(:disabled),
 .ap-modal-dialog .btn-outline:hover:not(:disabled) {
   border-color: transparent;
   background: color-mix(in srgb, var(--text) 13%, transparent);
@@ -1764,7 +1807,8 @@ select, input[type=text], input[type=password], textarea {
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .card, .section { background: var(--surface-grad); }
   .sidebar { background: var(--bg2); }
-  .confirm-dialog, .ap-modal-dialog { background: var(--bg2); }
+  .confirm-dialog { background: var(--dialog-bg); }
+  .ap-modal-dialog { background: var(--bg2); }
   .log-box, .conv-list-box, .cookie-import-area, .lan-status, .lan-device,
   .pub-manual, .pub-auth-box, .sched-card, .sched-picks, .ap-group,
   .ab-block, .ab-token, .ab-autocheck, .env-row, .ab-rel, .file-picker {
@@ -2079,7 +2123,7 @@ select, input[type=text], input[type=password], textarea {
       <div class="ab-rels" id="updateModalRels"></div>
     </div>
     <!-- 说明与勾选放在滚动区外面：版本再多也一直看得见 -->
-    <div class="ab-dialog-note" data-i18n="aboutUpdateStepsNote">依次执行：拉取代码 → 装 Python 依赖 → 构建前端，然后自动重启后端服务。工作区有未提交改动时会先中止，不覆盖本地修改。</div>
+    <div class="ab-dialog-note" data-i18n="aboutUpdateStepsNote">依次执行：下载代码包 → 装 Python 依赖 → 构建前端，然后自动重启后端服务。data、config、venv 和前端依赖不会被覆盖。</div>
     <label class="ab-restart-row">
       <input type="checkbox" id="updateAutoRestart" checked>
       <span data-i18n="aboutUpdateAutoRestart">更新完成后自动重启服务（推荐；取消勾选则需自己重启）</span>
@@ -2915,10 +2959,9 @@ select, input[type=text], input[type=password], textarea {
           </div>
           <div class="meta" id="updateSchMeta"></div>
 
-          <!-- 「发现新版本时自动更新」：打开后，到点检查发现有新版就自己拉代码、装依赖、
+          <!-- 「发现新版本时自动更新」：打开后，到点检查发现有新版就自己下载代码包、装依赖、
                构建前端并重启服务。默认关 —— 只有开了定时检查、且几道安全阀都放行才会动手
-               （有采集/转写/下载任务在运行、或本地有未提交的改动时只发通知）。没有 git 记录的
-               副本目录不拦：那种情况脚本会下载代码包覆盖，开始前会在通知里说明。
+               （有采集/转写/下载任务在运行时只发通知）。
                它跟时间表是两件事：勾选框一动就立刻存（onchange → saveAutoUpdateSwitch），
                不用再去点上面的「应用」——「应用」只管上面那张时间表。 -->
           <div class="ab-autocheck-auto">
@@ -3540,7 +3583,7 @@ const T = {
     aboutUpdateConfirmTitle: '发现新版本',
     aboutUpdateDetailTitle: '各版本更新内容',
     aboutReleaseEmpty: '这一版没有填写更新说明。',
-    aboutUpdateStepsNote: '依次执行：拉取代码 → 装 Python 依赖 → 构建前端，然后自动重启后端服务。工作区有未提交改动时会先中止，不覆盖本地修改。',
+    aboutUpdateStepsNote: '依次执行：下载代码包 → 装 Python 依赖 → 构建前端，然后自动重启后端服务。data、config、venv 和前端依赖不会被覆盖。',
     aboutUpdateAutoRestart: '更新完成后自动重启服务（推荐；取消勾选则需自己重启）',
     aboutUpdateRestarting: '更新完成，正在自动重启服务…',
     aboutUpdateRestartWait: (s) => `服务正在重启，页面会自己刷新…（已等 ${s} 秒）`,
@@ -4220,7 +4263,7 @@ const T = {
     aboutUpdateConfirmTitle: 'New version available',
     aboutUpdateDetailTitle: 'What changed, per version',
     aboutReleaseEmpty: 'This release has no notes.',
-    aboutUpdateStepsNote: 'Runs in order: pull code, install Python dependencies, build the frontend, restart the service. Uncommitted changes stop the run before anything is overwritten.',
+    aboutUpdateStepsNote: 'Runs in order: download the code archive, install Python dependencies, build the frontend, then restart the service. data, config, venv and frontend dependencies are left untouched.',
     aboutUpdateAutoRestart: 'Restart the service automatically after updating (recommended; uncheck to restart it yourself)',
     aboutUpdateRestarting: 'Update finished — restarting the service automatically…',
     aboutUpdateRestartWait: (s) => `The service is restarting and the page will refresh itself… (${s}s so far)`,
@@ -9688,6 +9731,10 @@ async function checkForUpdate() {
 function openUpdateModal(data) {
   if (!data || !data.update_available) return;
   updateConfirmData = data;
+  // 「立即更新」点下去会置灰防止连点；弹窗重新打开时一定要放开，
+  // 否则上一次更新失败后，再点「检查更新」看到的就是一个灰着的按钮。
+  const ok = document.getElementById('updateModalOk');
+  if (ok) ok.disabled = false;
   const modal = document.getElementById('updateModal');
   const range = document.getElementById('updateModalRange');
   if (range) {
@@ -9699,6 +9746,9 @@ function openUpdateModal(data) {
 
 function closeUpdateModal() {
   updateConfirmData = null;
+  // 不管怎么关掉的（稍后再说 / 点遮罩 / 更新中途失败），按钮都要还回来
+  const ok = document.getElementById('updateModalOk');
+  if (ok) ok.disabled = false;
   document.getElementById('updateModal')?.setAttribute('hidden', '');
 }
 
