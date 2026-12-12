@@ -8,6 +8,7 @@
 * 403 这类重试没用的错误只试一次，不浪费时间；
 * 重试仍失败的只在日志里留一行「没下到」，不被面板当成采集错误。
 """
+import http.client
 import urllib.error
 
 import pytest
@@ -48,6 +49,25 @@ def test_permanent_errors_are_not_transient():
     assert im_media.is_transient_download_error(TimeoutError("timed out")) is False
 
 
+def test_half_read_and_busy_cdn_are_transient():
+    """读到一半断开、CDN 限流这类「过一会儿就好」的，必须重试。
+
+    这正是用户看到的「这次没下到、再点一次就成功」：以前它们被当成永久失败，
+    记进 media_retry 后要等好几天才再试。
+    """
+    assert im_media.is_transient_download_error(
+        http.client.IncompleteRead(b"half", 10)) is True
+    assert im_media.is_transient_download_error(
+        http.client.RemoteDisconnected("closed")) is True
+    for code in (429, 500, 502, 503, 504):
+        assert im_media.is_transient_download_error(
+            urllib.error.HTTPError(URL, code, "busy", {}, None)) is True
+    # 链接真的没了（过期 / 删掉），仍然只试一次
+    for code in (403, 404, 410):
+        assert im_media.is_transient_download_error(
+            urllib.error.HTTPError(URL, code, "gone", {}, None)) is False
+
+
 # ── 重试行为 ──────────────────────────────────────────────────────────────
 
 def test_emoji_is_retried_after_a_reset(tmp_path, monkeypatch):
@@ -66,6 +86,21 @@ def test_emoji_is_retried_after_a_reset(tmp_path, monkeypatch):
     assert rel and (tmp_path / rel.split("/", 1)[1]).read_bytes() == JPEG
 
 
+def test_emoji_is_retried_after_a_half_read(tmp_path, monkeypatch):
+    calls = []
+
+    def flaky(url, timeout=20):
+        calls.append(url)
+        if len(calls) == 1:
+            raise http.client.IncompleteRead(b"partial", 100)
+        return JPEG
+
+    monkeypatch.setattr(im_media, "_fetch", flaky)
+    rel = im_media._save_emoji(URL, str(tmp_path))
+
+    assert len(calls) == 2 and rel
+
+
 def test_giving_up_after_all_attempts(tmp_path, monkeypatch):
     calls = []
 
@@ -76,7 +111,8 @@ def test_giving_up_after_all_attempts(tmp_path, monkeypatch):
     monkeypatch.setattr(im_media, "_fetch", always_reset)
     with pytest.raises(ConnectionResetError):
         im_media._save_emoji(URL, str(tmp_path))
-    assert len(calls) == im_media.DOWNLOAD_ATTEMPTS == 3
+    # 次数跟着 DOWNLOAD_ATTEMPTS 走，不写死数字：改重试策略时不用动用例。
+    assert len(calls) == im_media.DOWNLOAD_ATTEMPTS
 
 
 def test_permanent_failure_is_not_retried(tmp_path, monkeypatch):

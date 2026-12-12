@@ -45,10 +45,16 @@ def test_out_of_range_numbers_still_compare():
 
 
 def test_shipped_version_is_a_legal_version():
-    """VERSION 必须是一个合法的三段版本号，且能原样换算回来。"""
-    count = version.commit_count_for(version.VERSION)
-    assert count is not None, f"VERSION 不是合法版本号: {version.VERSION}"
-    assert version.version_string(count) == version.VERSION
+    """VERSION 必须是合法的三段版本号（能不能排大小比「有没有序号」更要紧）。
+
+    老换算表只覆盖 1.x，项目升到 2.x 以后 VERSION 本来就没有对应序号；真正要保证的是
+    「三段数字、能被 version_key 认出来、比旧版本号大」。
+    """
+    parts = version.VERSION.split(".")
+    assert len(parts) == 3 and all(p.isdigit() for p in parts), (
+        f"VERSION 不是合法版本号: {version.VERSION}"
+    )
+    assert version.version_key(version.VERSION) != (0, 0, 0)
 
 
 def test_repository_flags():

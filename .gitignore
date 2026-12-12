@@ -10,6 +10,7 @@ node_modules/
 # 表情图片是运行时要下载的资源，不进仓库（见 NOTICE）
 assets/emoji/
 .pytest-tmp/
+.pytest-tmp-run/
 .pytest-cache/
 .pytest_cache/
 tmp-pytest/

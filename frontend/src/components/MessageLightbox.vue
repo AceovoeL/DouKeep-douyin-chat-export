@@ -1,21 +1,25 @@
 <template>
-  <Transition name="lightbox">
-    <div v-if="shown" class="lightbox-overlay" @click.self="close">
-      <!-- 实况图：放大后点「实况」小标能播，鼠标停在图上也会按悬停规则播 -->
-      <div v-if="live" class="lightbox-live" @click="close">
-        <LivePhoto variant="zoom" :cover="displaySrc" :video="live" loading="eager" />
+  <Teleport to="body">
+    <!-- 大图装在原生 <dialog> 里：它会进浏览器的 top layer，所以哪怕是从合并转发弹窗里
+         点开的，也能铺满整页，不会被弹窗的边框和裁剪限制住 -->
+    <dialog ref="dialogEl" class="lightbox-dialog" @cancel.prevent="close" @close="onClosed">
+      <div class="lightbox-stage" @click="close">
+        <!-- 实况图：放大后点「实况」小标能播，鼠标停在图上也会按悬停规则播 -->
+        <div v-if="live" class="lightbox-live">
+          <LivePhoto variant="zoom" :cover="displaySrc" :video="live" loading="eager" />
+        </div>
+        <img v-else class="lightbox-img" :src="displaySrc" />
+        <button class="lightbox-close" @click.stop="close">×</button>
       </div>
-      <img v-else class="lightbox-img" :src="displaySrc" @click.self="close" />
-      <button class="lightbox-close" @click="close">×</button>
-    </div>
-  </Transition>
+    </dialog>
+  </Teleport>
 </template>
 
 <script setup>
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import LivePhoto from './LivePhoto.vue'
 
-// Fullscreen image overlay. Controlled via v-model: the src to show, or null.
+// 全屏看图：v-model 传图片地址，null 表示关闭。
 // ``live`` 是实况图那段小视频的地址（普通图片不传），放大后同样跟着鼠标播放。
 const props = defineProps({
   modelValue: { type: String, default: null },
@@ -23,65 +27,101 @@ const props = defineProps({
 })
 const emit = defineEmits(['update:modelValue'])
 
-// shown 比 modelValue 晚一步收起：留出淡出时间，关闭时不至于瞬间消失。
-// displaySrc 记住最后一张图，淡出过程中画面不会先变空。
-const shown = ref(!!props.modelValue)
+const dialogEl = ref(null)
+// displaySrc 记住最后一张图：收起动画播放期间画面不会先变空。
 const displaySrc = ref(props.modelValue || '')
 let closing = false
+
+function reducedMotion() {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function playIn() {
+  const el = dialogEl.value
+  if (!el || reducedMotion() || typeof el.animate !== 'function') return
+  el.animate(
+    [{ opacity: 0, transform: 'scale(0.96)' }, { opacity: 1, transform: 'none' }],
+    { duration: 180, easing: 'cubic-bezier(.2,.9,.25,1)' },
+  )
+}
+
+function openDialog() {
+  const el = dialogEl.value
+  if (!el) return
+  if (!el.open) el.showModal()
+  playIn()
+}
+
+function close() {
+  const el = dialogEl.value
+  if (!el?.open || closing) return
+  closing = true
+  emit('update:modelValue', null)
+  const finish = () => {
+    closing = false
+    if (el.open) el.close()
+  }
+  if (reducedMotion() || typeof el.animate !== 'function') {
+    finish()
+    return
+  }
+  const animation = el.animate(
+    [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(0.96)' }],
+    { duration: 150, easing: 'cubic-bezier(.4,0,.2,1)' },
+  )
+  animation.finished.then(finish).catch(finish)
+}
+
+function onClosed() {
+  closing = false
+}
 
 watch(() => props.modelValue, (src) => {
   if (src) {
     displaySrc.value = src
     closing = false
-    shown.value = true
-  } else if (shown.value) {
-    shown.value = false
+    openDialog()
+  } else if (dialogEl.value?.open) {
+    // 父组件把 v-model 置空：跟着收起，不再重复 emit
+    close()
   }
 })
 
-function close() {
-  if (closing) return
-  closing = true
-  shown.value = false
-  emit('update:modelValue', null)
-}
-function onKey(e) {
-  if (e.key === 'Escape' && props.modelValue) close()
-}
-onMounted(() => window.addEventListener('keydown', onKey))
-onUnmounted(() => window.removeEventListener('keydown', onKey))
+onMounted(() => {
+  if (props.modelValue) {
+    displaySrc.value = props.modelValue
+    openDialog()
+  }
+})
+onUnmounted(() => {
+  if (dialogEl.value?.open) dialogEl.value.close()
+})
 </script>
 
 <style scoped>
-.lightbox-overlay {
-  position: fixed; inset: 0; z-index: 9999;
-  /* 大图前面垫一层磨砂：图片以外的地方是虚化的聊天记录，不是一块死黑 */
+/* 整页铺满：宽高都跟视口一致，浏览器给 <dialog> 的 margin/max-width 全部覆盖掉 */
+.lightbox-dialog {
+  margin: 0; padding: 0; border: 0; background: transparent;
+  width: 100vw; height: 100vh; max-width: none; max-height: none;
+  color: #fff; overflow: hidden;
+}
+/* 大图前面垫一层磨砂：图片以外的地方是虚化的聊天记录，不是一块死黑 */
+.lightbox-dialog::backdrop {
   background: var(--mask-strong);
   -webkit-backdrop-filter: blur(24px) saturate(1.25);
   backdrop-filter: blur(24px) saturate(1.25);
+}
+.lightbox-stage {
+  position: fixed; inset: 0;
   display: flex; align-items: center; justify-content: center;
   cursor: zoom-out;
 }
-.lightbox-enter-active, .lightbox-leave-active {
-  transition: opacity 0.18s var(--ease-out);
-}
-.lightbox-enter-active .lightbox-img, .lightbox-leave-active .lightbox-img,
-.lightbox-enter-active .lightbox-live, .lightbox-leave-active .lightbox-live {
-  transition: transform 0.18s var(--ease-out), opacity 0.18s var(--ease-out);
-}
-.lightbox-enter-from, .lightbox-leave-to { opacity: 0; }
-.lightbox-enter-from .lightbox-img, .lightbox-leave-to .lightbox-img,
-.lightbox-enter-from .lightbox-live, .lightbox-leave-to .lightbox-live {
-  opacity: 0;
-  transform: scale(0.94);
-}
-.lightbox-live { line-height: 0; cursor: zoom-out; }
+.lightbox-live { line-height: 0; }
 .lightbox-img {
   max-width: 92vw; max-height: 92vh;
   object-fit: contain;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
   border-radius: 4px;
-  cursor: zoom-out;
 }
 .lightbox-close {
   position: absolute; top: 20px; right: 28px;

@@ -3,6 +3,7 @@
 The connection factory and schema live in `common.db`; the reader uses
 `connect()` with foreign keys OFF (its two-step delete relies on no cascade).
 """
+import json
 import threading
 
 from common.bubble_assets import bubble_id_from_raw_data
@@ -723,6 +724,64 @@ def _voice_clause(cj):
     )
 
 
+def _snippet(text, needle, limit=120):
+    """把命中那句话裁成搜索结果里放得下的长度（关键词尽量留在里面）。"""
+    text = " ".join(str(text or "").split())
+    if len(text) <= limit:
+        return text
+    pos = text.lower().find(str(needle or "").lower())
+    if pos <= 0:
+        return text[:limit] + "…"
+    start = max(0, pos - limit // 3)
+    end = start + limit
+    return ("…" if start > 0 else "") + text[start:end] + ("…" if end < len(text) else "")
+
+
+def _forward_body_hits(query, *, conv_id=None, start_time=None, end_time=None):
+    """合并转发记录正文里命中 query 的那几条 → {msg_id: 命中的那行}。
+
+    正文不在 messages 的普通列里：它躺在 raw_data 的 inline_content 里，或者在
+    msg_ids 指向的原消息里（见 backend/forwarded.py）。所以这里先把候选的合并
+    转发记录捞出来，再交给 forward_body_match 按「查看器里显示的那一套」比对。
+    """
+    from .forwarded import forward_body_match
+
+    raw = "CASE WHEN json_valid(m.raw_data) THEN m.raw_data ELSE '{}' END"
+    content = f"json_extract({raw}, '$.content_json')"
+    cj = f"CASE WHEN json_valid({content}) THEN {content} ELSE '{{}}' END"
+    content_cj = "CASE WHEN json_valid(m.content) THEN m.content ELSE '{}' END"
+    clauses = [
+        f"(CAST(json_extract({cj}, '$.aweType') AS TEXT) = '13600'"
+        f" OR CAST(json_extract({content_cj}, '$.aweType') AS TEXT) = '13600')"
+    ]
+    params = []
+    if conv_id is not None:
+        clauses.append("m.conv_id = ?")
+        params.append(conv_id)
+    if start_time is not None:
+        clauses.append("m.timestamp >= ?")
+        params.append(start_time)
+    if end_time is not None:
+        clauses.append("m.timestamp < ?")
+        params.append(end_time)
+    hits = {}
+    conn = get_db()
+    try:
+        rows = conn.execute(
+            f"SELECT m.msg_id, m.raw_data, m.content FROM messages m "
+            f"WHERE {' AND '.join(clauses)}",
+            params,
+        ).fetchall()
+        for row in rows:
+            item = dict(row)
+            text = forward_body_match(item, query, conn)
+            if text:
+                hits[str(item.get("msg_id"))] = text
+    finally:
+        conn.close()
+    return hits
+
+
 def search_messages(query="", page=1, page_size=50, *, conv_id=None,
                     start_time=None, end_time=None, media_type=None,
                     count_limit=None, with_total=True,
@@ -749,6 +808,12 @@ def search_messages(query="", page=1, page_size=50, *, conv_id=None,
 
     def _result(rows, total, capped):
         _attach_bubble_ids(rows)
+        # 正文命中的合并转发记录带两个标记：前端据此加「[转发聊天记录]」前缀，
+        # 并把正文里命中的那句话当预览，关键词就高亮在那里。
+        for row in rows:
+            hit = body_hits.get(str(row.get("msg_id")))
+            row["matched_forward"] = bool(hit)
+            row["forward_match_text"] = _snippet(hit, query) if hit else ""
         if with_total_capped:
             return rows, total, capped
         return rows, total
@@ -759,6 +824,8 @@ def search_messages(query="", page=1, page_size=50, *, conv_id=None,
     patch = f"json_extract({cj}, '$.im_dynamic_patch.raw_data')"
     layout = f"CASE WHEN json_valid({patch}) THEN {patch} ELSE '{{}}' END"
     clauses, params = [], []
+    # 正文里命中的合并转发记录：{msg_id: 命中的那一行}。
+    body_hits = {}
     # conv_id 写进 WHERE 最前面：它是等值条件，能把候选行缩到一个会话。
     # （实测写前写后耗时基本一样 —— SQLite 自己会用 idx_messages_seq 定位会话，
     # 这里放前面只是为了读起来顺，不代表它带来提速。）
@@ -792,8 +859,17 @@ def search_messages(query="", page=1, page_size=50, *, conv_id=None,
         # 没有任何一条固定模式能可靠命中（见 tests 里那两条分享卡标题的用例）。
         # 宁可慢也不能搜不到，所以不做这层粗筛。
         fields = plain_fields + json_fields
-        clauses.append("(" + " OR ".join(f"{field} LIKE ? ESCAPE '\\'" for field in fields) + ")")
+        like_clause = " OR ".join(f"{field} LIKE ? ESCAPE '\\'" for field in fields)
         params.extend([pattern] * len(fields))
+        # 合并转发的正文不在上面这些字段里，单独扫一遍；命中的记录也算这条关键词的结果。
+        body_hits = _forward_body_hits(query, conv_id=conv_id,
+                                       start_time=start_time, end_time=end_time)
+        if body_hits:
+            # 用 json_each 传 id 列表，避开 SQLite 的参数个数上限。正文命中和上面那些
+            # 字段是「或」的关系，所以并进同一个 like_clause，不能另起一条 AND 条件。
+            like_clause += " OR m.msg_id IN (SELECT value FROM json_each(?))"
+            params.append(json.dumps(sorted(body_hits), ensure_ascii=False))
+        clauses.append("(" + like_clause + ")")
     if start_time is not None:
         clauses.append("m.timestamp >= ?")
         params.append(start_time)

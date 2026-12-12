@@ -178,6 +178,77 @@ def test_group_notice_search_reads_the_locale_template(temp_db):
     assert database.search_messages('修改了群头像', conv_id='g1')[1] == 0
 
 
+def _forward_with_body(conn, msg_id, conv_id, seq, texts, *, timestamp=100):
+    """塞一条合并转发记录，正文就是 texts 里那几句话（内嵌正文形态）。"""
+    inline = [
+        {'server_message_id': f'900{i}', 'sender': 'u1',
+         'content': {'aweType': 0, 'text': text}}
+        for i, text in enumerate(texts)
+    ]
+    insert_message(
+        conn, msg_id, conv_id, seq, msg_type=4, timestamp=timestamp,
+        raw_data=json.dumps({'content_json': json.dumps({
+            'aweType': 13600,
+            'title': '聊天记录',
+            'msg_ids': [{'msg_id': f'900{i}'} for i in range(len(texts))],
+            'inline_content': inline,
+        }, ensure_ascii=False)}, ensure_ascii=False),
+    )
+
+
+def test_search_matches_forward_body_text(temp_db):
+    """搜关键词时，合并转发记录正文里的字也算命中，并标出命中的那一句。"""
+    conn = database.get_db()
+    insert_conversation(conn, 'fw', '转发会话')
+    _forward_with_body(conn, 'fw-1', 'fw', 1, ['今天去爬山了', '顺便拍了照片'])
+    _forward_with_body(conn, 'fw-2', 'fw', 2, ['完全无关的一句话'])
+    insert_message(conn, 'plain', 'fw', 3, content='今天去爬山了', timestamp=100)
+    conn.commit()
+    conn.close()
+
+    rows, _ = database.search_messages('爬山', conv_id='fw')
+    assert {m['msg_id'] for m in rows} == {'fw-1', 'plain'}
+    hit = next(m for m in rows if m['msg_id'] == 'fw-1')
+    assert hit['matched_forward'] is True
+    assert hit['forward_match_text'] == '今天去爬山了'
+    plain = next(m for m in rows if m['msg_id'] == 'plain')
+    assert plain['matched_forward'] is False
+    assert plain['forward_match_text'] == ''
+
+
+def test_search_forward_body_falls_back_to_local_items(temp_db):
+    """没有内嵌正文时，正文里按 msg_ids 指向的本地原消息也要能搜到。"""
+    conn = database.get_db()
+    insert_conversation(conn, 'fw2', '转发会话')
+    insert_conversation(conn, 'fw3', '别的会话')
+    insert_message(conn, 'srv_777', 'fw3', 1, content='本地存档的一句话')
+    insert_message(conn, 'fw-ids', 'fw2', 2, msg_type=4, timestamp=100, raw_data=json.dumps(
+        {'content_json': json.dumps({'aweType': '13600', 'msg_ids': [{'msg_id': '777'}]},
+                                    ensure_ascii=False)}, ensure_ascii=False))
+    conn.commit()
+    conn.close()
+
+    rows, _ = database.search_messages('本地存档', conv_id='fw2')
+    assert [m['msg_id'] for m in rows] == ['fw-ids']
+    assert rows[0]['matched_forward'] is True
+    assert rows[0]['forward_match_text'] == '本地存档的一句话'
+
+
+def test_search_http_marks_forward_body_hit(temp_db):
+    """接口把这层标记一起给前端：前端据此加「[转发聊天记录]」前缀。"""
+    conn = database.get_db()
+    insert_conversation(conn, 'fw4', '转发会话')
+    _forward_with_body(conn, 'fw-4', 'fw4', 1, ['转发里的一句话'])
+    conn.commit()
+    conn.close()
+
+    client = TestClient(main.app)
+    data = client.get('/api/search', params={'conv_id': 'fw4', 'q': '转发里'}).json()
+    assert data['total'] == 1
+    assert data['items'][0]['matched_forward'] is True
+    assert data['items'][0]['forward_match_text'] == '转发里的一句话'
+
+
 def test_search_http_validation(temp_db, monkeypatch):
     seed(temp_db)
     monkeypatch.setattr(main, '_get_password_hash', lambda: None)

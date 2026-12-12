@@ -279,3 +279,28 @@ def test_downloads_monster_emoji_519(tmp_path, monkeypatch):
         "url": {"url_list": ["https://p26-sign.douyinpic.com/obj/tos-cn-i/1010.webp"]},
     }, "1000000000000000047") == path
     assert len(fetched) == 1
+
+
+def test_materialize_forward_card_counts_body_attachments(tmp_path, monkeypatch):
+    """转发卡片的资源下载：返回内嵌消息条数；fetch=False 时一个文件都不碰。"""
+    from extractor.im_media import materialize_forward_card
+
+    _patch_media(monkeypatch, tmp_path)
+    raw = json.dumps({
+        "forwarded_bodies": [
+            {"server_message_id": SID, "content": {"text": "在吗"}},
+            {"server_message_id": "1000000000000000047", "content": {"text": "嗯"}},
+        ]
+    })
+    assert materialize_forward_card(raw, fetch=False) == {
+        "bodies": 2, "saved": 0, "covers": 0,
+    }
+
+
+def test_materialize_forward_card_without_bodies():
+    """不是合并转发（或没有正文包）时返回全零，不报错。"""
+    from extractor.im_media import materialize_forward_card
+
+    assert materialize_forward_card(json.dumps({"content_json": "{}"}), fetch=False) == {
+        "bodies": 0, "saved": 0, "covers": 0,
+    }

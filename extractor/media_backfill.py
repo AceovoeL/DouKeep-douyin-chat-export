@@ -177,7 +177,8 @@ def iter_media_rows(conn, *, exclude: set[str] | None = None) -> list[dict]:
 
 
 def backfill_media(conn, *, limit: int | None = None, on_progress=None,
-                   exclude: set[str] | None = None, force: bool = False) -> dict:
+                   exclude: set[str] | None = None, force: bool = False,
+                   on_total=None) -> dict:
     """把缺的表情/卡片图补下来，成功的那几条顺手写回 ``media_local_path``。
 
     ⚠️ 这个函数**必须在打开 ``conn`` 的同一个线程里跑**（sqlite3 的连接不能跨线程）。
@@ -191,6 +192,9 @@ def backfill_media(conn, *, limit: int | None = None, on_progress=None,
 
     返回 {"total", "ok", "failed", "skipped", "paths"}：paths 是
     msg_id → 相对路径；skipped 是这次按失败记录直接跳过的条数（一次请求都没发）。
+
+    on_total：待办条数定下来时回调一次，调用方拿它先把进度条的分母加上（不然会出现
+    「已完成 1700 / 总数 61」这种对不上的数字）。
     """
     rows = iter_media_rows(conn, exclude=exclude)
     if force:
@@ -207,6 +211,10 @@ def backfill_media(conn, *, limit: int | None = None, on_progress=None,
     if limit is not None:
         pending = pending[:limit]
     result = {"total": len(pending), "ok": 0, "failed": 0, "skipped": skipped, "paths": {}}
+    if on_total is not None:
+        # 调用方（面板）要拿它先把「总数」加上去：否则进度条会拿这一二百条去对
+        # 前面几十条，出现「已完成 1700 / 总数 61」这种对不上的数字。
+        on_total(result["total"])
     for index, (row, signature) in enumerate(pending, start=1):
         rel, source, error = attempt_row_media(row)
         if not rel:

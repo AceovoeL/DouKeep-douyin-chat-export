@@ -1,5 +1,5 @@
 <template>
-  <div class="msg-panel" :class="{ 'msg-panel-static': isStatic }">
+  <div class="msg-panel" :class="{ 'msg-panel-static': staticLayout }">
     <div v-if="!conversation" class="msg-empty">
       <div class="msg-empty-icon">💬</div>
       <div>选择一个会话查看聊天记录</div>
@@ -61,7 +61,7 @@
           ↓ 最新消息
         </button>
       </Transition>
-      <div class="msg-list" :class="[{ 'msg-list-static': isStatic }, enterClass]" ref="listRef">
+      <div class="msg-list" :class="[{ 'msg-list-static': staticLayout }, enterClass]" ref="listRef">
         <div v-if="loading" class="msg-loading" role="status">
           <span class="ui-spinner" aria-hidden="true"></span>加载中…
         </div>
@@ -234,7 +234,7 @@
                 ></div>
                 <!-- 调试：展开查看 raw_data -->
                 <div
-                  v-if="!isStatic"
+                  v-if="showJsonToggle"
                   class="msg-system-side"
                   :class="`msg-system-side-${jsonToggleSide(msg)}`"
                 >
@@ -262,7 +262,7 @@
                 />
                 <span class="msg-system-ref-title">{{ sysRefCache[msg.msg_id].title }}</span>
               </div>
-              <pre v-if="!isStatic && expandedRaw[msg.msg_id]" class="msg-json-body">{{ formatRaw(msg) }}</pre>
+              <pre v-if="showJsonToggle && expandedRaw[msg.msg_id]" class="msg-json-body">{{ formatRaw(msg) }}</pre>
             </div>
           </template>
           <!-- 普通消息 -->
@@ -693,8 +693,8 @@
                 </template>
                 {{ formatTime(msg.timestamp) }}
               </div>
-              <!-- 调试：展开查看 raw_data -->
-              <template v-if="!isStatic">
+              <!-- 调试：展开查看 raw_data（合并转发弹窗里同样可用，截图导出时隐藏） -->
+              <template v-if="showJsonToggle">
                 <button
                   type="button"
                   class="msg-json-toggle"
@@ -831,6 +831,10 @@ const selfLabel = computed(() => {
   return userCache[uid]?.nickname || detectedSelf.name || uid.slice(-4)
 })
 const isStatic = computed(() => !!props.staticRange || !!props.embeddedMessages)
+// 内嵌消息（合并转发弹窗）跟「截图导出」不是一回事：它不拉接口，但面板要撑满弹窗、
+// 要能滚动，「查看 JSON」也要留着。只有真正的截图导出才按静态排版渲染。
+const staticLayout = computed(() => !!props.staticRange)
+const showJsonToggle = computed(() => !props.staticRange)
 const duplicateSystemIds = computed(() => duplicateSystemMessageIds(messages.value))
 const imgLoading = computed(() => (isStatic.value ? 'eager' : 'lazy'))
 

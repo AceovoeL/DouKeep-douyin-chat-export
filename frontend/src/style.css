@@ -103,8 +103,9 @@
      描边只用很淡的一圈 --glass-ring，实心一圈会把浮层框死、按钮像贴了胶带。 */
   --glass-blur: 26px;
   --glass-saturate: 1.5;
-  --glass-bg: color-mix(in srgb, var(--bg-secondary) 90%, transparent);
-  --glass-bg-soft: color-mix(in srgb, var(--bg-secondary) 80%, transparent);
+  /* 弹窗是拿来读字的地方：底色给到 95%，毛玻璃只透一点背景色，不负责把正文糊掉 */
+  --glass-bg: color-mix(in srgb, var(--bg-secondary) 95%, transparent);
+  --glass-bg-soft: color-mix(in srgb, var(--bg-secondary) 88%, transparent);
   --glass-ring: color-mix(in srgb, var(--text-primary) 12%, transparent);
   --glass-sheen: inset 0 1px 0 color-mix(in srgb, #ffffff 16%, transparent);
   --glass-shadow: 0 30px 72px -32px rgba(0, 0, 0, 0.68);

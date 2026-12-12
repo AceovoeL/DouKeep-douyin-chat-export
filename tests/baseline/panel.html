@@ -1729,15 +1729,29 @@ select, input[type=text], input[type=password], textarea {
   -webkit-backdrop-filter: blur(12px) saturate(1.2);
   backdrop-filter: blur(12px) saturate(1.2);
 }
+/* 弹窗是要读字的地方：底色比卡片厚一档，毛玻璃只透一点背景色，不把正文糊掉。
+   次要按钮（「取消」这类）不再描一圈边 —— 玻璃上那道细白线最难看，用淡底表达可点就够。 */
 .confirm-dialog, .ap-modal-dialog {
   background: linear-gradient(158deg,
-    color-mix(in srgb, var(--bg2) 88%, transparent),
-    color-mix(in srgb, var(--bg2) 68%, transparent));
+    color-mix(in srgb, var(--bg2) 94%, transparent),
+    color-mix(in srgb, var(--bg2) 84%, transparent));
   -webkit-backdrop-filter: var(--glass-filter-strong);
   backdrop-filter: var(--glass-filter-strong);
-  border: 1px solid color-mix(in srgb, var(--text) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text) 9%, transparent);
   box-shadow: 0 40px 96px -46px rgba(0, 0, 0, 0.8),
               inset 0 1px 0 var(--glass-rim);
+}
+.confirm-dialog .btn-outline,
+.ap-modal-dialog .btn-outline {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text);
+}
+.confirm-dialog .btn-outline:hover:not(:disabled),
+.ap-modal-dialog .btn-outline:hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--text) 13%, transparent);
+  color: var(--text);
 }
 
 /* 右下角常驻通知：跟侧栏同一档模糊，和卡片看起来是一套材料 */
@@ -2272,6 +2286,18 @@ select, input[type=text], input[type=password], textarea {
       <span class="status status-idle" id="backfillStatus" data-i18n="idle">闲置</span>
     </div>
     <div class="meta" id="backfillMsg" style="margin-top:6px"></div>
+
+    <label class="conv-check" style="margin:12px 0 10px;cursor:pointer;">
+      <input type="checkbox" id="downloadForwardMediaToggle" onchange="toggleDownloadForwardMedia()">
+      <span data-i18n="autoDownloadForward">新采集消息自动下载转发聊天记录资源到本地</span>
+    </label>
+    <div class="row">
+      <button class="btn btn-primary" id="forwardMediaBackfillBtn" onclick="startForwardMediaBackfill()" data-i18n="forwardBackfillBtn">下载转发聊天记录历史资源</button>
+      <span class="status status-idle" id="forwardMediaBackfillStatus" data-i18n="idle">闲置</span>
+    </div>
+    <div class="meta" id="forwardMediaBackfillMsg" style="margin-top:6px"></div>
+    <div class="meta" data-i18n="forwardMediaHint">包含原图、表情包、实况图封面、分享卡封面，以及原视频和实况图小视频。</div>
+
     <div class="row" style="margin-top:10px">
       <button class="btn btn-primary" id="videoBackfillBtn" onclick="startVideoBackfill()" data-i18n="videoBackfillBtn">下载历史视频</button>
       <span class="status status-idle" id="videoBackfillStatus" data-i18n="idle">闲置</span>
@@ -3368,6 +3394,10 @@ const T = {
     mediaDesc: '采集时把图片/表情包/实况图下载到本地，避免抖音 CDN 链接过期后无法显示。',
     autoDownloadNew: '新采集消息自动下载图片到本地',
     backfillBtn: '下载历史图片',
+    autoDownloadForward: '新采集消息自动下载转发聊天记录资源到本地',
+    forwardBackfillBtn: '下载转发聊天记录历史资源',
+    forwardMediaHint: '包含原图、表情包、实况图封面、分享卡封面，以及原视频和实况图小视频。',
+    forwardBackfillRunning: (done, total) => '处理中: ' + done + ' / ' + total,
     backfillRunning: (done, total) => '下载中: ' + done + ' / ' + total,
     backfillDone: (ok, fail) => '完成：成功 ' + ok + '，失败 ' + fail,
     videoBackfillBtn: '下载历史视频',
@@ -4044,6 +4074,10 @@ const T = {
     mediaDesc: 'Download images, emoji and live photos locally so they stay viewable after Douyin CDN URLs expire.',
     autoDownloadNew: 'Auto-download images for newly scraped messages',
     backfillBtn: 'Backfill historical images',
+    autoDownloadForward: 'Auto-download merged-forward attachments for newly scraped messages',
+    forwardBackfillBtn: 'Backfill merged-forward attachments',
+    forwardMediaHint: 'Includes original images, emoji, live photo covers, share card covers, plus original videos and live photo clips.',
+    forwardBackfillRunning: (done, total) => 'Processing: ' + done + ' / ' + total,
     backfillRunning: (done, total) => 'Downloading: ' + done + ' / ' + total,
     backfillDone: (ok, fail) => 'Done: ' + ok + ' succeeded, ' + fail + ' failed',
     videoBackfillBtn: 'Backfill historical videos',
@@ -6854,6 +6888,54 @@ async function pollBackfill() {
       clearInterval(backfillPollTimer); backfillPollTimer = null;
     } else {
       document.getElementById('backfillBtn').disabled = false;
+    }
+  } catch {}
+}
+
+/* ── 转发聊天记录里的资源（卡片内嵌的图片/表情） ── */
+let forwardMediaPollTimer = null;
+
+async function loadDownloadForwardMedia() {
+  try {
+    const r = await fetch('/panel/api/config/download-forward-media');
+    const d = await r.json();
+    document.getElementById('downloadForwardMediaToggle').checked = !!d.enabled;
+  } catch {}
+}
+
+async function toggleDownloadForwardMedia() {
+  const enabled = document.getElementById('downloadForwardMediaToggle').checked;
+  await fetch('/panel/api/config/download-forward-media', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+async function startForwardMediaBackfill() {
+  document.getElementById('forwardMediaBackfillBtn').disabled = true;
+  setStatusEl(document.getElementById('forwardMediaBackfillStatus'), 'running');
+  setDynText(document.getElementById('forwardMediaBackfillMsg'), '');
+  await fetch('/panel/api/media/forward/backfill', { method: 'POST' });
+  if (forwardMediaPollTimer) clearInterval(forwardMediaPollTimer);
+  forwardMediaPollTimer = setInterval(pollForwardMediaBackfill, 1500);
+}
+
+async function pollForwardMediaBackfill() {
+  try {
+    const r = await fetch('/panel/api/media/forward/status');
+    const d = await r.json();
+    const status = d.status || 'idle';
+    const paused = !!d.paused && status === 'running';
+    setStatusEl(document.getElementById('forwardMediaBackfillStatus'), paused ? 'paused' : status);
+    if (status === 'running') {
+      setDynText(document.getElementById('forwardMediaBackfillMsg'),
+        t('forwardBackfillRunning', d.done || 0, d.total || 0));
+    } else if (status === 'completed' || status === 'failed') {
+      setDynText(document.getElementById('forwardMediaBackfillMsg'), d.message || '');
+      document.getElementById('forwardMediaBackfillBtn').disabled = false;
+      clearInterval(forwardMediaPollTimer); forwardMediaPollTimer = null;
+    } else {
+      document.getElementById('forwardMediaBackfillBtn').disabled = false;
     }
   } catch {}
 }
@@ -10830,8 +10912,10 @@ async function panelAuthCheck() {
       loadLanAccess();
       loadPublicAccess();
       loadDownloadImages();
+      loadDownloadForwardMedia();
       loadAppearance();
       pollBackfill();
+      pollForwardMediaBackfill();
       loadVideoPending();
       pollVideoBackfill();
       loadPanelInfo();

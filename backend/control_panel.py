@@ -191,6 +191,23 @@ _video_backfill_state = {
     "stop": False,
 }
 
+# 合并转发卡片里的资源（「下载转发聊天记录历史资源」按钮）
+_forward_media_state = {
+    "status": "idle",
+    "total": 0,
+    "done": 0,
+    "ok": 0,
+    "failed": 0,
+    "video_total": 0,
+    "video_ok": 0,
+    "video_fail": 0,
+    "message": "",
+    "started_at": None,
+    "finished_at": None,
+    "paused": False,
+    "stop": False,
+}
+
 # ── Self-update state（「关于」页的更新按钮） ──
 _update_state = {
     "status": "idle",          # idle | running | completed | failed
@@ -1637,6 +1654,20 @@ async def set_download_images(req: DownloadImagesToggle):
     return {"status": "ok", "enabled": cfg["download_images"]}
 
 
+@control_router.get("/api/config/download-forward-media")
+async def get_download_forward_media():
+    # 合并转发里的图片/表情默认也下载；只有明确写 false 才是不下载。
+    return {"enabled": _load_config().get("download_forward_media") is not False}
+
+
+@control_router.post("/api/config/download-forward-media")
+async def set_download_forward_media(req: DownloadImagesToggle):
+    cfg = _load_config()
+    cfg["download_forward_media"] = bool(req.enabled)
+    _save_config(cfg)
+    return {"status": "ok", "enabled": cfg["download_forward_media"]}
+
+
 # ── 资源包（文字式表情的图片） ──
 #
 # 图片是字节跳动的版权素材，不进仓库（见仓库根目录 NOTICE）：仓库只带一份清单，
@@ -1801,6 +1832,8 @@ async def _run_backfill():
             )
             _backfill_state["ok"] += materialized
             _backfill_state["done"] += materialized
+            # 分母也跟着涨：合并转发里内嵌的图也算这一轮的活儿。
+            _backfill_state["total"] += materialized
 
         # 「小火人」表情（aweType=519，旧版本落成了普通消息）与卡片自带的图
         # （群邀请卡群头像、豆包卡封面）：地址还在旧载荷里，顺着补一次下载。
@@ -1812,19 +1845,25 @@ async def _run_backfill():
         def _run_legacy_backfill():
             own = get_db()
             try:
+                def on_total(total):
+                    # 先把这一轮的待办数报上去：分母跟着涨，进度条才不会出现
+                    # 「已完成 1700 / 总数 61」这种对不上的数字。
+                    _backfill_state["total"] += total
+
                 def on_progress(index, partial):
                     _backfill_state["done"] += 1
 
                 # force=True：手动点的「下载历史图片」要真的全部重试一遍，
                 # 不理会「以前补不下来」的记录（自动采集收尾才跳过那些）。
                 return backfill_media(
-                    own, on_progress=on_progress, exclude=handled, force=True
+                    own, on_progress=on_progress, on_total=on_total,
+                    exclude=handled, force=True,
                 )
             finally:
                 own.close()
 
         legacy = await loop.run_in_executor(None, _run_legacy_backfill)
-        _backfill_state["total"] += legacy["total"]
+        # total 已经在 on_total 里加过了，这里只收结果；再加一次分母就重复了。
         _backfill_state["ok"] += legacy["ok"]
         _backfill_state["failed"] += legacy["failed"]
 
@@ -1850,6 +1889,148 @@ async def _run_backfill():
         _backfill_state["finished_at"] = time.time()
         _backfill_state["paused"] = False
         _backfill_state["stop"] = False
+
+
+# ── 转发聊天记录内的媒体（卡片里内嵌的图片 / 表情 / 实况封面） ──
+#
+# 采集时只下载卡片本身，卡片里的附件以前要等阅读端点开时按需补图。这里给手动补下载
+# 的入口；「新采集消息自动下载」由 extract.py 的 --no-download-forward-media 控制。
+
+@control_router.get("/api/media/forward/status")
+async def forward_media_status():
+    return {
+        "status": _forward_media_state["status"],
+        "total": _forward_media_state["total"],
+        "done": _forward_media_state["done"],
+        "ok": _forward_media_state["ok"],
+        "failed": _forward_media_state["failed"],
+        "video_total": _forward_media_state["video_total"],
+        "video_ok": _forward_media_state["video_ok"],
+        "video_fail": _forward_media_state["video_fail"],
+        "message": _forward_media_state["message"],
+        "started_at": _forward_media_state["started_at"],
+        "finished_at": _forward_media_state["finished_at"],
+        "paused": bool(_forward_media_state.get("paused")),
+    }
+
+
+@control_router.post("/api/media/forward/backfill")
+async def forward_media_backfill_start():
+    if _forward_media_state["status"] == "running":
+        return JSONResponse({"error": "forward media backfill already running"}, status_code=409)
+    # 先置状态再起任务，避免两次快速点击都过了 409 检查。
+    _forward_media_state["status"] = "running"
+    asyncio.create_task(_run_forward_media_backfill())
+    return {"status": "started"}
+
+
+async def _run_forward_media_backfill():
+    """把合并转发卡片里内嵌消息的图片/表情下载到本地（已有的文件直接跳过）。"""
+    _forward_media_state.update({
+        "status": "running", "total": 0, "done": 0, "ok": 0, "failed": 0,
+        "video_total": 0, "video_ok": 0, "video_fail": 0,
+        "message": "扫描转发聊天记录...", "started_at": time.time(),
+        "finished_at": None, "paused": False, "stop": False,
+    })
+    start_job_error_run(JOB_MEDIA_IMAGES)
+    loop = asyncio.get_running_loop()
+    stopped = False
+
+    def _materialize(chunk):
+        from extractor.im_media import materialize_forward_card
+
+        cards = saved = 0
+        for raw in chunk:
+            try:
+                got = materialize_forward_card(raw)
+            except Exception:
+                continue
+            cards += 1
+            saved += got["saved"]
+        return {"cards": cards, "saved": saved}
+
+    try:
+        from backend.database import get_db
+
+        conn = get_db()
+        try:
+            rows = [row[0] for row in conn.execute(
+                "SELECT raw_data FROM messages WHERE raw_data LIKE '%aweType%13600%' "
+                "OR raw_data LIKE '%forwarded_bodies%'"
+            )]
+        finally:
+            conn.close()
+        _forward_media_state["total"] = len(rows)
+        _forward_media_state["message"] = f"待处理 {len(rows)} 条转发记录"
+        for start in range(0, len(rows), 20):
+            if _forward_media_state.get("stop"):
+                stopped = True
+                break
+            if not await _wait_while_job_paused(_forward_media_state):
+                stopped = True
+                break
+            chunk = rows[start:start + 20]
+            got = await loop.run_in_executor(None, lambda part=chunk: _materialize(part))
+            _forward_media_state["done"] += got["cards"]
+            _forward_media_state["ok"] += got["saved"]
+            _forward_media_state["message"] = (
+                f"已处理 {_forward_media_state['done']} / {_forward_media_state['total']} 条，"
+                f"本地已有附件 {_forward_media_state['ok']} 个"
+            )
+
+        # 第二段：原视频与实况图的小视频。签名地址要在登录态里换，交给视频那条线，
+        # 而且只跑「合并转发卡片里」的那批任务（普通聊天视频归「下载历史视频」）。
+        if not stopped and not _forward_media_state.get("stop"):
+            from extractor.video_downloader import JobStopped, backfill as video_backfill
+
+            _forward_media_state["message"] = "正在解析转发记录里的视频地址..."
+
+            def _video_progress(p):
+                total = p.get("total") or _forward_media_state["video_total"]
+                _forward_media_state["video_total"] = total
+                _forward_media_state["message"] = (
+                    f"视频: 成功 {p.get('ok', 0)}，失败 {p.get('fail', 0)}，"
+                    f"跳过 {p.get('skipped', 0)} / {total}"
+                )
+
+            async def _video_gate():
+                while True:
+                    if _forward_media_state.get("stop"):
+                        raise JobStopped()
+                    if _forward_media_state.get("paused"):
+                        await asyncio.sleep(0.2)
+                        continue
+                    return
+
+            videos = await video_backfill(
+                forwarded_only=True, progress_cb=_video_progress, gate=_video_gate
+            )
+            _forward_media_state["video_total"] = videos.get("total", 0)
+            _forward_media_state["video_ok"] = videos.get("ok", 0)
+            _forward_media_state["video_fail"] = videos.get("fail", 0)
+            if videos.get("total") and not (videos.get("ok") or videos.get("fail")):
+                _forward_media_state["message"] = "视频没下到：可能需要重新登录抖音后再试"
+    except Exception as e:
+        _forward_media_state["status"] = "failed"
+        _forward_media_state["message"] = f"错误: {e}"
+        await raise_job_error(
+            JOB_MEDIA_IMAGES,
+            f"[-] 下载转发记录资源失败: {e}",
+            _forward_media_state["message"],
+        )
+    else:
+        _forward_media_state["status"] = "idle" if stopped else "completed"
+        _forward_media_state["message"] = (
+            f"已停止: 处理 {_forward_media_state['done']} 条"
+            if stopped else
+            f"完成: 处理 {_forward_media_state['done']} 条转发记录，"
+            f"附件 {_forward_media_state['ok']} 个；视频成功 {_forward_media_state['video_ok']}，"
+            f"失败 {_forward_media_state['video_fail']}，共 {_forward_media_state['video_total']}"
+        )
+    finally:
+        _forward_media_state["finished_at"] = time.time()
+        _forward_media_state["paused"] = False
+        _forward_media_state["stop"] = False
 
 
 # ── 视频回填：调 batch_play_info 解析签名 URL 后落地 mp4 ──
@@ -3502,6 +3683,9 @@ async def start_scrape(req: ScrapeRequest):
         cmd.append("--no-download-images")
     else:
         cmd.append("--download-images")
+    # 合并转发卡片里的图片/表情：默认下载，面板里关掉时显式告诉抓取端跳过。
+    if _load_config().get("download_forward_media") is False:
+        cmd.append("--no-download-forward-media")
 
     _scrape_state["status"] = "running"
     _scrape_state["kind"] = "scrape"
@@ -4347,6 +4531,8 @@ async def _cron_loop(parsed: list, incremental: bool):
                     cmd.append("--no-download-images")
                 else:
                     cmd.append("--download-images")
+                if cfg.get("download_forward_media") is False:
+                    cmd.append("--no-download-forward-media")
                 # Preferred: schedule_selected (checkbox picks).
                 # Fallback: custom_filters (legacy).
                 # Fallback: all DB conversations (scrape everything we know).

@@ -33,12 +33,14 @@ from extractor.im_media import (
 from extractor.web_scraper import WebChatScraper
 from extractor.models import get_db, init_db
 from extractor.cenc import decrypt_cenc_mp4
-from common import media_retry, paths
+from common import media_retry, net_retry, paths
 
 
 VIDEOS_DIR = paths.VIDEOS_DIR
 
 BATCH_SIZE = 10
+#: 一次视频下载最多试几次（断线、读到一半断开时按 0.6 / 1.2 / 2.4 秒退避重试）。
+VIDEO_DOWNLOAD_ATTEMPTS = 4
 BATCH_API_PATH = (
     "/aweme/v1/web/maya/story/batch_play_info/v1/"
     "?device_platform=webapp&aid=6383&channel=channel_pc_web"
@@ -125,15 +127,16 @@ def _forwarded_cenc_jobs(conn, conv_id, only, seen):
                 "msg_id": msg_id, "file_id": job["file_id"],
                 "kind": job.get("kind") or "video",
                 "tkey": job["tkey"], "skey": job["skey"],
-                "conv_id": "", "timestamp": 0,
+                "conv_id": "", "timestamp": 0, "forwarded": True,
             })
     return jobs
 
 
-def pending_cenc_jobs(conn, conv_id=None, limit=None, only=None):
+def pending_cenc_jobs(conn, conv_id=None, limit=None, only=None, forwarded_only=False):
     """还没落地的加密视频任务（普通聊天视频 + 实况图的小视频 + 合并转发里的两类）。
 
-    ``only`` 可以限定只要 ``"video"`` 或 ``"live"`` 一种。
+    ``only`` 可以限定只要 ``"video"`` 或 ``"live"`` 一种；
+    ``forwarded_only`` 只挑合并转发卡片里的任务（面板「下载转发聊天记录历史资源」用）。
     """
     sql = (f"SELECT msg_id, conv_id, timestamp, raw_data, media_local_path, "
            f"live_video_path FROM messages WHERE {_PENDING_WHERE}")
@@ -144,7 +147,7 @@ def pending_cenc_jobs(conn, conv_id=None, limit=None, only=None):
     sql += " ORDER BY timestamp DESC"
 
     jobs = []
-    for r in conn.execute(sql, args):
+    for r in (() if forwarded_only else conn.execute(sql, args)):
         payload = _cenc_payload(r)
         if not payload:
             continue
@@ -166,9 +169,10 @@ def pending_cenc_jobs(conn, conv_id=None, limit=None, only=None):
     return jobs
 
 
-def pending_videos(conn, conv_id=None, limit=None):
+def pending_videos(conn, conv_id=None, limit=None, forwarded_only=False):
     """向后兼容的旧名字：面板的「待下载条数」与回填任务都用它。"""
-    return pending_cenc_jobs(conn, conv_id=conv_id, limit=limit)
+    return pending_cenc_jobs(conn, conv_id=conv_id, limit=limit,
+                             forwarded_only=forwarded_only)
 
 
 def live_photo_jobs(conn, conv_id=None, limit=None):
@@ -243,8 +247,16 @@ def _download(url: str, timeout: int = 60) -> bytes:
         "User-Agent": "Mozilla/5.0",
         "Referer": "https://www.douyin.com/",
     })
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read()
+
+    def once() -> bytes:
+        # 同一域名稍微错开一点：请求砸得太密正是被 CDN 掐断的主要原因。
+        net_retry.throttle(url)
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read()
+
+    # 视频文件大，读到一半断开（IncompleteRead）最常见；以前一次失败就记成永久失败，
+    # 用户再点一次又好了。这里按同一套退避重试，一次点击就能下完。
+    return net_retry.retry(once, attempts=VIDEO_DOWNLOAD_ATTEMPTS)
 
 
 async def _resolve_batch(page, tkeys: list[str]) -> dict[str, str]:
@@ -343,6 +355,8 @@ async def save_cenc_jobs(page, jobs, *, conn=None, progress_cb=None,
     log = []
     ok = fail = skipped = 0
     last_error = ""
+    # 断线（瞬时错误）的条目先挂在这里：整轮跑完再补一次，别让用户点第二遍。
+    retry_queue: list[tuple[str, str, str, str, str]] = []
     if not jobs:
         return {"total": 0, "ok": 0, "fail": 0, "skipped": 0, "log": log}
 
@@ -403,18 +417,63 @@ async def save_cenc_jobs(page, jobs, *, conn=None, progress_cb=None,
                     ok += 1
                     log.append(f"    [+] {file_id} ({size // 1024} KB)")
                 except Exception as e:
-                    fail += 1
-                    last_error = f"{file_id}: {e}"
-                    log.append(f"    [-] {last_error}")
-                    # 普通视频失败也要记：否则每一轮补下载都重新去要地址、重下一遍，
-                    # 没有退避也没有上限（地址过期的视频会一直白跑）。
-                    media_retry.note_failure(conn, msg_id, kind, exc=e)
+                    if net_retry.is_transient(e):
+                        # 断线 / 读到一半断开：签名地址这会儿还有效，等整轮跑完再补一次，
+                        # 用户就不用再点一遍「下载历史视频」。
+                        retry_queue.append((url, skey, file_id, kind, msg_id))
+                        log.append(f"    [~] {file_id} 连接断了，这轮末尾再补一次")
+                    else:
+                        fail += 1
+                        last_error = f"{file_id}: {e}"
+                        log.append(f"    [-] {last_error}")
+                        # 普通视频失败也要记：否则每一轮补下载都重新去要地址、重下一遍，
+                        # 没有退避也没有上限（地址过期的视频会一直白跑）。
+                        media_retry.note_failure(conn, msg_id, kind, exc=e)
                 if progress_cb:
                     progress_cb({
                         "ok": ok, "fail": fail, "skipped": skipped,
                         "total": total, "current": str(file_id),
                         "last_error": last_error,
                     })
+    # 断线的那些再走一轮：地址是同一批签名 URL，还来得及，补上就不用用户再点一次。
+    if retry_queue:
+        log.append(f"  断线补跑：{len(retry_queue)} 条")
+        for url, skey, file_id, kind, msg_id in retry_queue:
+            if gate is not None:
+                try:
+                    await gate()
+                except JobStopped:
+                    log.append("  [!] stopped by user")
+                    if conn is not None:
+                        conn.commit()
+                    return {"total": total, "ok": ok, "fail": fail,
+                            "skipped": skipped, "log": log, "stopped": True}
+            out_rel = f"videos/{file_id}.mp4"
+            out_abs = os.path.join(VIDEOS_DIR, f"{file_id}.mp4")
+            if _looks_like_complete_mp4(out_abs):
+                # 上一轮其实已经写完了，只是最后一步报错
+                _record_saved(conn, msg_id, kind, out_rel)
+                skipped += 1
+            else:
+                try:
+                    enc = await asyncio.to_thread(_download, url, 60)
+                    size = await asyncio.to_thread(_process_one, enc, skey, out_abs)
+                    _record_saved(conn, msg_id, kind, out_rel)
+                    media_retry.note_success(conn, msg_id, kind)
+                    ok += 1
+                    log.append(f"    [+] {file_id} ({size // 1024} KB，补跑)")
+                except Exception as e:
+                    fail += 1
+                    last_error = f"{file_id}: {e}"
+                    log.append(f"    [-] {last_error}")
+                    media_retry.note_failure(conn, msg_id, kind, exc=e)
+            if progress_cb:
+                progress_cb({
+                    "ok": ok, "fail": fail, "skipped": skipped,
+                    "total": total, "current": str(file_id),
+                    "last_error": last_error,
+                })
+
     if conn is not None:
         # 失败的记录也要落盘，不然下一轮采集又老老实实重试一遍
         conn.commit()
@@ -477,12 +536,13 @@ def _process_one(enc_bytes: bytes, skey_hex: str, out_path: str) -> int:
 
 async def backfill(conv_id: str | None = None, limit: int | None = None,
                    batch_size: int = BATCH_SIZE, progress_cb=None,
-                   gate=None) -> dict:
+                   gate=None, forwarded_only: bool = False) -> dict:
     os.makedirs(VIDEOS_DIR, exist_ok=True)
     init_db()          # 旧库要先补上 live_video_path 列，后面的查询才认得它
     conn = get_db()
 
-    jobs = pending_videos(conn, conv_id=conv_id, limit=limit)
+    jobs = pending_videos(conn, conv_id=conv_id, limit=limit,
+                          forwarded_only=forwarded_only)
     live = sum(1 for j in jobs if j.get("kind") == "live")
     log = [f"[*] {len(jobs)} pending videos ({live} live photos)"]
     if not jobs:

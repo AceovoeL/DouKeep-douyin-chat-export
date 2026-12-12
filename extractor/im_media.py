@@ -16,14 +16,15 @@ import re
 import time
 import urllib.error
 
+from common import net_retry
 from common.paths import EMOJI_DIR, IMAGES_DIR, MEDIA_DIR, VIDEOS_DIR, VOICE_DIR
 from common.tls import client_context
 
 media_log = logging.getLogger("app.media")
 
-#: 一次下载最多试几次、两次之间等多久（第 1 次重试前等 0.5 秒，第 2 次前等 1 秒）。
-#: 只在「连接被对方掐断」这类瞬时错误上重试，见 :func:`is_transient_download_error`。
-DOWNLOAD_ATTEMPTS = 3
+#: 一次下载最多试几次、两次之间等多久（0.5 秒、1 秒、1.5 秒）。
+#: 只在瞬时错误上重试，判断见 common/net_retry.py（视频和实况图用的是同一套）。
+DOWNLOAD_ATTEMPTS = 4
 _RETRY_WAIT = 0.5
 
 #: Windows 下「连接被掐断」的错误码：10053 本机中止，10054 远端重置
@@ -87,6 +88,8 @@ def _heic_to_jpeg(heic_bytes):
 
 def _fetch(url, timeout=20):
     import urllib.request
+    # 同一个域名稍微错开一点：请求砸得太密正是被 CDN 掐断的主要原因。
+    net_retry.throttle(url)
     req = urllib.request.Request(url, headers={
         "User-Agent": "Mozilla/5.0",
         "Referer": "https://www.douyin.com/",
@@ -110,34 +113,30 @@ def _unwrap_urlerror(exc):
 
 
 def is_transient_download_error(exc) -> bool:
-    """这次失败是不是「连接被临时掐断」，值得再来一次。
+    """这次失败是不是「隔一会儿再试就好」——具体判断在 common/net_retry.py。
 
-    抖音的图片 CDN 在密集下载时偶尔会直接重置连接，日志里就是
-    ``[WinError 10054] 远程主机强迫关闭了一个现有的连接``。这种失败隔半秒重来通常就好，
-    所以值得重试；而 403/404（链接过期、没权限）、解密失败、DNS 解析失败重试多少次都
-    一样，不该浪费时间。**读超时也不重试**：单次已经等了 20 秒，再试两次只是白卡。
+    以前只认 ConnectionResetError 和 WinError 10053/10054，漏掉了几种最常见的：
+    读到一半断开（IncompleteRead，大图和视频最容易碰到）、服务端没回响应就关连接
+    （RemoteDisconnected 有时被包在 URLError 里）、还有 CDN 限流回的 429 / 503。
+    这些以前都被当成永久失败，于是同一条消息会出现「这次没下到、下次再点就成功」。
+    现在统一走 net_retry.is_transient，图片 / 表情 / 视频 / 实况图口径一致。
 
-    面板把 ``[media]/[voice] ... 失败`` 当成采集错误弹框并暂停整轮采集，所以这个判断
-    也用来区分「可以安静跳过」和「真的没下到」。
+    仍然只试一次的：403/404（链接过期、没权限）、DNS 解析失败、读完等超时。
+    面板把「失败」当天采集错误弹框，所以这个判断也用来区分能不能安静跳过。
     """
-    exc = _unwrap_urlerror(exc)
-    if isinstance(exc, urllib.error.HTTPError):
-        return False
-    if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
-        return True
-    return getattr(exc, "winerror", None) in _TRANSIENT_WINERRORS
+    return net_retry.is_transient(exc)
 
 
 def fetch_with_retries(url, timeout=20):
-    """下载一个地址；只有瞬时断线才重试（见 :func:`is_transient_download_error`）。"""
+    """下载一个地址；瞬时错误按 0.5 / 1.0 / 1.5 秒退避重试（最多 DOWNLOAD_ATTEMPTS 次）。"""
     for attempt in range(DOWNLOAD_ATTEMPTS):
         try:
             return _fetch(url, timeout)
         except Exception as exc:
-            if attempt == DOWNLOAD_ATTEMPTS - 1 or not is_transient_download_error(exc):
+            if attempt == DOWNLOAD_ATTEMPTS - 1 or not net_retry.is_transient(exc):
                 raise
             time.sleep(_RETRY_WAIT * (attempt + 1))
-    raise RuntimeError("下载失败")                            # pragma: no cover - 循环里已抛出
+    raise RuntimeError("下载失败")  # pragma: no cover - 循环里已抛出
 
 
 def _server_image_name(url):
@@ -571,6 +570,58 @@ def materialize_bodies(bodies, *, fetch=True, budget=None):
         if path:
             paths[sid] = path
     return paths
+
+
+def _body_cover_url(cj):
+    """分享卡 / 视频卡自带的封面地址（带签名的临时链接）。"""
+    cover = cj.get("cover_url") if isinstance(cj, dict) else None
+    if isinstance(cover, dict):
+        urls = cover.get("url_list") or []
+        if urls and isinstance(urls[0], str):
+            return urls[0]
+    if isinstance(cover, str):
+        return cover or None
+    return None
+
+
+def _save_body_card_assets(bodies):
+    """转发正文里卡片自带的图：分享卡封面、群邀请卡群头像、豆包卡封面等。"""
+    from common.card_icons import save_card_icon, save_card_icons
+
+    saved = 0
+    for body in bodies or []:
+        cj = body_content(body)
+        if not isinstance(cj, dict):
+            continue
+        try:
+            saved += len(save_card_icons(cj) or [])
+        except Exception:
+            pass
+        url = _body_cover_url(cj)
+        if url:
+            try:
+                if save_card_icon(url):
+                    saved += 1
+            except Exception:
+                pass
+    return saved
+
+
+def materialize_forward_card(raw, *, fetch=True, budget=None):
+    """下载一条合并转发卡片里内嵌消息的资源（不碰视频）。
+
+    覆盖：原图、表情包、实况图封面（直传附件），以及分享卡封面 / 卡片自带的图。
+    原视频和实况图的小视频要先在登录态里换签名地址，归视频那条线的转发任务处理
+    （见 video_downloader.pending_cenc_jobs 的 forwarded_only）。
+
+    返回 {"bodies": 内嵌消息数, "saved": 本地已有的附件数, "covers": 卡片图张数}。
+    """
+    bodies = list(iter_message_bodies(raw) or [])
+    if not bodies:
+        return {"bodies": 0, "saved": 0, "covers": 0}
+    saved = materialize_bodies(bodies, fetch=fetch, budget=budget)
+    covers = _save_body_card_assets(bodies) if fetch else 0
+    return {"bodies": len(bodies), "saved": len(saved), "covers": covers}
 
 
 def ensure_row_media(row, conn=None, *, fetch=True, budget=None):

@@ -290,11 +290,14 @@ WEEKDAY_MAP = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日"
 
 
 class WebChatScraper:
-    def __init__(self, discovery_mode=False, name_filter=None, incremental=False, download_images=False):
+    def __init__(self, discovery_mode=False, name_filter=None, incremental=False,
+                 download_images=False, download_forward_media=True):
         self.discovery_mode = discovery_mode
         self.name_filter = name_filter
         self.incremental = incremental
         self.download_images = download_images
+        # 合并转发卡片里的图片/表情要不要在采集时就落地（面板「媒体下载」里可单独关）。
+        self.download_forward_media = download_forward_media
         self.pw = None
         self.context = None
         self.page = None
@@ -635,6 +638,12 @@ class WebChatScraper:
         except Exception as e:
             print(f"[!] 补齐历史表情/卡片图失败（消息已保存）: {type(e).__name__}")
 
+        # 收尾：合并转发卡片内嵌的图片/表情（面板「媒体下载」里可以单独关掉）。
+        try:
+            await self._backfill_forward_media()
+        except Exception as e:
+            print(f"[!] 转发记录里的媒体下载失败（消息已保存）: {type(e).__name__}")
+
         # 收尾：分享卡封面的全库回填只做一次（标记文件见 common/paths.py）。
         try:
             await self._backfill_share_covers_once()
@@ -647,6 +656,12 @@ class WebChatScraper:
             await self._backfill_live_photo_videos()
         except Exception as e:
             print(f"[!] 实况图小视频补全失败（消息与图片已保存）: {type(e).__name__}")
+
+        # 收尾：合并转发卡片里的视频 / 实况图小视频（复用这个已登录的页面）。
+        try:
+            await self._backfill_forward_videos()
+        except Exception as e:
+            print(f"[!] 转发记录视频补全失败（消息已保存）: {type(e).__name__}")
 
         # 收尾：旧记录里出现过、但还没下载过的气泡装饰。只扫一次整库。
         try:
@@ -1491,6 +1506,46 @@ class WebChatScraper:
                 f"跳过 {stats.get('skipped', 0)}"
             )
 
+    async def _backfill_forward_media(self):
+        """采集收尾：把合并转发卡片里的图片/表情补到本地（全库一次，已存在的跳过）。
+
+        以前只有在阅读端点开某条转发记录时才按需补图，没点开过的转发记录一直是空壳，
+        链接一过期就再也补不回来。这里按「媒体下载」里的开关整轮补一次。
+        """
+        if not self.download_forward_media or not self.download_images:
+            return
+        from extractor.im_media import materialize_forward_card
+
+        def _run():
+            own = get_db()      # 连接必须在工作线程里创建
+            try:
+                rows = list(own.execute(
+                    "SELECT raw_data FROM messages WHERE raw_data LIKE '%aweType%13600%' "
+                    "OR raw_data LIKE '%forwarded_bodies%'"
+                ))
+                bodies = saved = 0
+                for (raw,) in rows:
+                    try:
+                        got = materialize_forward_card(raw)
+                    except Exception:
+                        continue
+                    bodies += got["bodies"]
+                    saved += got["saved"]
+                return {"cards": len(rows), "bodies": bodies, "saved": saved}
+            finally:
+                own.close()
+
+        try:
+            stats = await asyncio.to_thread(_run)
+        except Exception as e:
+            print(f"  [!] 转发记录里的媒体下载失败（消息已保存）: {type(e).__name__}")
+            return
+        if stats["cards"]:
+            print(
+                f"  [media] 转发记录: {stats['cards']} 条卡片，内嵌 {stats['bodies']} 条，"
+                f"已有本地附件 {stats['saved']} 个"
+            )
+
     async def _backfill_share_covers_once(self):
         """采集收尾：把老库里分享卡的封面全库补一次 —— **只做一次**。
 
@@ -1584,6 +1639,25 @@ class WebChatScraper:
         )
         if blocked:
             print(f"  [live] 另有 {blocked} 条以前就补不下来，这次跳过")
+
+    async def _backfill_forward_videos(self):
+        """采集收尾：把合并转发卡片里的视频 / 实况图小视频补全（用当前已登录的页面）。
+
+        只跑卡片里那批「没有数据库行」的虚拟任务；普通聊天视频仍归各自的采集流程。
+        """
+        if not self.download_forward_media:
+            return
+        from extractor.video_downloader import pending_cenc_jobs, save_cenc_jobs
+
+        jobs = pending_cenc_jobs(self._db_conn, forwarded_only=True)
+        if not jobs:
+            return
+        print(f"  [media] 转发记录里还有 {len(jobs)} 个视频没下，开始补...")
+        stats = await save_cenc_jobs(self.page, jobs, conn=self._db_conn)
+        print(
+            f"  [media] 转发记录视频: 成功 {stats['ok']}，失败 {stats['fail']}，"
+            f"跳过 {stats['skipped']}"
+        )
 
     async def _extract_and_save_user_info(self, conv_id):
         """从 userInfoStore 提取用户信息（昵称、头像、unique_id），下载头像到本地。"""

@@ -596,14 +596,18 @@ def get_message(msg_id: str):
 
 @app.get("/api/messages/{msg_id}/forward")
 def get_forward_messages(msg_id: str):
-    from .forwarded import resolve_forward
+    from .forwarded import resolve_forward_cached
 
     msg = database.get_message(msg_id)
     if not msg:
         raise HTTPException(404, "消息不存在")
     conn = database.get_db()
     try:
-        result = resolve_forward(msg, conn)
+        # 解析结果有缓存，重复打开同一条记录是即时的；联网补图只给一小段时间
+        # （最多 8 张、最多 6 秒），剩下的下次打开再补，别让「加载中」一直转。
+        result = resolve_forward_cached(
+            msg, conn, media_budget=[8], media_deadline=time.monotonic() + 6
+        )
     finally:
         conn.close()
     if result is None:

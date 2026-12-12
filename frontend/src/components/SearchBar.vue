@@ -368,6 +368,12 @@ function isVideo(item) { return isVideoMsg(item) || isJsonVideo(item) }
 // 判断一致（见 lib/douyinMessage.js 的 getLivePhotoVideo）。
 function isLivePhoto(item) { return !isVideo(item) && !!getLivePhotoVideo(item) }
 function preview(item) {
+  // 命中的是合并转发记录正文里的字（不是这条消息自己的字）：先加个前缀标出来，
+  // 后面跟正文里命中的那句话，关键词就高亮在那行里。
+  if (item.matched_forward) {
+    const hit = String(item.forward_match_text || '').trim()
+    return hit ? '[转发聊天记录] ' + hit : '[转发聊天记录]'
+  }
   if (getProfileCard(item)) return `[用户名片] ${getProfileCard(item).name}`
   if (getForwardInfo(item)) return `[聊天记录] ${getForwardInfo(item).title}`
   const share = sharePreview(item)

@@ -23,6 +23,8 @@ def _parse_args():
         "incremental": "--incremental" in sys.argv,
         # 媒体图片默认下载（面板里可以关掉，关掉会传 --no-download-images）。
         "download_images": "--no-download-images" not in sys.argv,
+        # 合并转发卡片里的图片/表情也默认下载（面板里可以单独关掉）。
+        "download_forward_media": "--no-download-forward-media" not in sys.argv,
         "refresh_fields": "--refresh-fields" in sys.argv,
         "output_format": "jsonl",
         "output_path": None,
@@ -79,6 +81,7 @@ async def run():
         name_filter=args["name_filter"],
         incremental=args["incremental"],
         download_images=args["download_images"],
+        download_forward_media=args["download_forward_media"],
     )
 
     try:

@@ -215,3 +215,39 @@ describe('列表里的「实况」小标', () => {
     expect(emitted[0].live_video_path).toBe('videos/live.mp4')
   })
 })
+
+describe('合并转发正文命中', () => {
+  // 键盘输入 + 回车就是立刻搜（组件里 Enter 不走 400ms 防抖）。
+  async function runTextSearch(keyword) {
+    const input = host.querySelector('.search-input-wrap input')
+    input.value = keyword
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    await flush()
+  }
+
+  it('正文命中的结果显示「[转发聊天记录]」前缀，后面跟命中的那句话', async () => {
+    searchItems = [{
+      msg_id: 'fw-1', msg_type: 4, seq: 10, timestamp: 1000, sender_name: '张三',
+      content: '聊天记录', matched_forward: true, forward_match_text: '今天去爬山了',
+    }]
+    await runTextSearch('爬山')
+    const text = host.querySelector('.result-content')?.textContent || ''
+    expect(text).toContain('[转发聊天记录]')
+    expect(text).toContain('今天去爬山了')
+  })
+
+  it('没命中正文的转发记录还是按标题显示，不带这个前缀', async () => {
+    searchItems = [{
+      msg_id: 'fw-2', msg_type: 4, seq: 10, timestamp: 1000, sender_name: '张三',
+      content: '聊天记录', matched_forward: false, forward_match_text: '',
+      raw_data: JSON.stringify({
+        content_json: JSON.stringify({ aweType: 13600, title: '上周的记录' }),
+      }),
+    }]
+    await runTextSearch('爬山')
+    const text = host.querySelector('.result-content')?.textContent || ''
+    expect(text).not.toContain('[转发聊天记录]')
+    expect(text).toContain('上周的记录')
+  })
+})
