@@ -547,7 +547,7 @@
     "envCheckFail": "未通过",
     "envCheckFailed": "检测失败",
     "packTitle": "资源包",
-    "packWhat": "下载后，聊天查看器里的文字表情会显示成图片。",
+    "packWhat": "下载后，聊天查看器里的文字表情（例如 憨笑）会显示成图片；图片来自抖音官方，不下就一直按文字显示。",
     "packAsk": "现在下载？之后也能从「关于」页补下。",
     "packDownload": "下载资源包",
     "packLater": "以后再说",

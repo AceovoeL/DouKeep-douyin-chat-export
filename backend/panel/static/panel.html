@@ -2212,7 +2212,7 @@ select, input[type=text], input[type=password], textarea {
         <!-- 这段说明跟着弹窗一直在（下载中、已装好、下载失败都在），因为它是「这个包是什么」+
              「不下会怎样」；下面那行 #packModalMessage 只说「现在什么状态」。
              只把说明挂在「问要不要下」那一种状态上时，装好的人再从「关于」页点开就看不到它。 -->
-        <div class="pack-what" id="packWhat" data-i18n="packWhat">下载后，聊天查看器里的文字表情会显示成图片。</div>
+        <div class="pack-what" id="packWhat" data-i18n="packWhat">下载后，聊天查看器里的文字表情（例如 憨笑）会显示成图片；图片来自抖音官方，不下就一直按文字显示。</div>
         <div class="confirm-message" id="packModalMessage" data-i18n="packAsk">是否现在下载？只下一次，之后也能从「关于」页补下。</div>
       </div>
     </div>
@@ -3735,7 +3735,7 @@ const T = {
     envCheckTime: (t) => `检测时间 ${t}`,
     /* 资源包（文字式表情的图片） */
     packTitle: '资源包',
-    packWhat: '下载后，聊天查看器里的文字表情会显示成图片。',
+    packWhat: '下载后，聊天查看器里的文字表情（例如 憨笑）会显示成图片；图片来自抖音官方，不下就一直按文字显示。',
     packAsk: '现在下载？之后也能从「关于」页补下。',
     packDownload: '下载资源包',
     packLater: '以后再说',
@@ -4435,7 +4435,7 @@ const T = {
     envCheckTime: (t) => `Checked at ${t}`,
     /* Asset pack (images for the text-style emoji) */
     packTitle: 'Asset pack',
-    packWhat: 'Once downloaded, text-style emoji in the chat viewer show as images.',
+    packWhat: 'Once downloaded, text-style emoji in the chat viewer (for example [grin]) show as images; the pictures come from Douyin, and without the pack they stay as plain text.',
     packAsk: 'Download now? You can also fetch it later from the About page.',
     packDownload: 'Download asset pack',
     packLater: 'Not now',

@@ -546,7 +546,7 @@
     "envCheckFail": "Not passed",
     "envCheckFailed": "Check failed",
     "packTitle": "Asset pack",
-    "packWhat": "Once downloaded, text stickers in the chat viewer show as images.",
+    "packWhat": "Once downloaded, text-style emoji in the chat viewer (for example [grin]) show as images; the pictures come from Douyin, and without the pack they stay as plain text.",
     "packAsk": "Download it now? You can also get it later from the About page.",
     "packDownload": "Download the asset pack",
     "packLater": "Later",

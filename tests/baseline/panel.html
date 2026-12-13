@@ -2212,7 +2212,7 @@ select, input[type=text], input[type=password], textarea {
         <!-- 这段说明跟着弹窗一直在（下载中、已装好、下载失败都在），因为它是「这个包是什么」+
              「不下会怎样」；下面那行 #packModalMessage 只说「现在什么状态」。
              只把说明挂在「问要不要下」那一种状态上时，装好的人再从「关于」页点开就看不到它。 -->
-        <div class="pack-what" id="packWhat" data-i18n="packWhat">下载后，聊天查看器里的文字表情会显示成图片。</div>
+        <div class="pack-what" id="packWhat" data-i18n="packWhat">下载后，聊天查看器里的文字表情（例如 憨笑）会显示成图片；图片来自抖音官方，不下就一直按文字显示。</div>
         <div class="confirm-message" id="packModalMessage" data-i18n="packAsk">是否现在下载？只下一次，之后也能从「关于」页补下。</div>
       </div>
     </div>
@@ -3518,23 +3518,23 @@ const T = {
     autoDownloadForward: '新采集消息自动下载转发聊天记录资源到本地',
     forwardBackfillBtn: '下载转发聊天记录历史资源',
     forwardMediaHint: '含原图、表情包、实况图封面、分享卡封面和视频。',
-    forwardBackfillRunning: (done, total) => '处理中: ' + done + ' / ' + total,
-    backfillRunning: (done, total) => '下载中: ' + done + ' / ' + total,
-    backfillDone: (ok, exists, fail, skipped) => '完成：新存 ' + ok + ' 个，已有 ' + exists + ' 个'
+    forwardBackfillRunning: (done, total) => '处理中：已完成 ' + done + ' / ' + total + ' 条',
+    backfillRunning: (done, total) => '下载中：已完成 ' + done + ' / ' + total,
+    backfillDone: (ok, exists, fail, skipped) => '完成：新增保存 ' + ok + ' 个，本地已有 ' + exists + ' 个'
       + (fail ? '，失败 ' + fail + ' 个' : '')
-      + (skipped ? '，跳过 ' + skipped + ' 条（以前确认下不来）' : ''),
-    forwardBackfillDone: (done, fresh, old, fail) => '完成：处理 ' + done + ' 条转发记录，'
-      + (fresh ? '本次新存资源 ' + fresh + ' 个' : '这次没有新文件')
-      + (old ? '，' + old + ' 个以前就存好了' : '')
-      + (fail ? '，' + fail + ' 个视频没下到' : ''),
+      + (skipped ? '，跳过 ' + skipped + ' 条（此前已确认无法下载）' : ''),
+    forwardBackfillDone: (done, fresh, old, fail) => '完成：共处理转发记录 ' + done + ' 条，'
+      + (fresh ? '本次新增保存资源 ' + fresh + ' 个' : '本次无新增文件')
+      + (old ? '，另有 ' + old + ' 个资源此前已保存' : '')
+      + (fail ? '，' + fail + ' 个视频下载失败' : ''),
     queueTitle: '正在排队',
     queueBody: (wanted, busy) => busy + '正在运行，' + wanted + '先排队，等它跑完再点一次。',
     queueSomeJob: '另一个任务',
     queueCollapse: '收起',
     videoBackfillBtn: '下载历史视频',
     livePhotoHint: '实况图视频用「下载历史视频」一起下。',
-    videoBackfillRunning: (ok, fail, skip, total) => `下载中: 新存 ${ok}，失败 ${fail}，已有 ${skip} / ${total}`,
-    videoBackfillDone: (ok, fail, skip) => `完成：新存 ${ok}，失败 ${fail}，已有 ${skip}`,
+    videoBackfillRunning: (ok, fail, skip, total) => `下载中：新增保存 ${ok} 个，失败 ${fail} 个，本地已有 ${skip} 个，共 ${total} 个`,
+    videoBackfillDone: (ok, fail, skip) => `完成：新增保存 ${ok} 个，失败 ${fail} 个，本地已有 ${skip} 个`,
     videoPendingTxt: (n) => `（待下载 ${n} 条）`,
     videoPendingCalc: '（正在统计…）',
     importCookie: '导入 Cookie',
@@ -3735,7 +3735,7 @@ const T = {
     envCheckTime: (t) => `检测时间 ${t}`,
     /* 资源包（文字式表情的图片） */
     packTitle: '资源包',
-    packWhat: '下载后，聊天查看器里的文字表情会显示成图片。',
+    packWhat: '下载后，聊天查看器里的文字表情（例如 憨笑）会显示成图片；图片来自抖音官方，不下就一直按文字显示。',
     packAsk: '现在下载？之后也能从「关于」页补下。',
     packDownload: '下载资源包',
     packLater: '以后再说',
@@ -4218,23 +4218,23 @@ const T = {
     autoDownloadForward: 'Auto-download merged-forward attachments for newly scraped messages',
     forwardBackfillBtn: 'Backfill merged-forward attachments',
     forwardMediaHint: 'Includes original images, emoji, live photo covers, share card covers and videos.',
-    forwardBackfillRunning: (done, total) => 'Processing: ' + done + ' / ' + total,
-    backfillRunning: (done, total) => 'Downloading: ' + done + ' / ' + total,
-    backfillDone: (ok, exists, fail, skipped) => 'Done: ' + ok + ' newly saved, ' + exists + ' already local'
+    forwardBackfillRunning: (done, total) => 'Processing: ' + done + ' / ' + total + ' records completed',
+    backfillRunning: (done, total) => 'Downloading: ' + done + ' / ' + total + ' processed',
+    backfillDone: (ok, exists, fail, skipped) => 'Done: ' + ok + ' newly saved, ' + exists + ' already present locally'
       + (fail ? ', ' + fail + ' failed' : '')
-      + (skipped ? ', ' + skipped + ' skipped (known unavailable)' : ''),
-    forwardBackfillDone: (done, fresh, old, fail) => 'Done: ' + done + ' forward records processed, '
-      + (fresh ? fresh + ' new resources saved' : 'nothing new this time')
-      + (old ? ', ' + old + ' were already local' : '')
-      + (fail ? ', ' + fail + ' videos failed' : ''),
+      + (skipped ? ', ' + skipped + ' skipped (previously confirmed unavailable)' : ''),
+    forwardBackfillDone: (done, fresh, old, fail) => 'Done: ' + done + ' merged-forward records processed, '
+      + (fresh ? fresh + ' resources newly saved' : 'no new files in this run')
+      + (old ? ', ' + old + ' resources had been saved previously' : '')
+      + (fail ? ', ' + fail + ' videos failed to download' : ''),
     queueTitle: 'Queued',
     queueBody: (wanted, busy) => busy + ' is running, so ' + wanted + ' is queued. Try again when it finishes.',
     queueSomeJob: 'Another job',
     queueCollapse: 'Collapse',
     videoBackfillBtn: 'Backfill historical videos',
     livePhotoHint: 'Live photo clips download with "Backfill historical videos".',
-    videoBackfillRunning: (ok, fail, skip, total) => `Downloading: ${ok} new, ${fail} failed, ${skip} already local / ${total}`,
-    videoBackfillDone: (ok, fail, skip) => `Done: ${ok} new, ${fail} failed, ${skip} already local`,
+    videoBackfillRunning: (ok, fail, skip, total) => `Downloading: ${ok} newly saved, ${fail} failed, ${skip} already present, ${total} total`,
+    videoBackfillDone: (ok, fail, skip) => `Done: ${ok} newly saved, ${fail} failed, ${skip} already present`,
     videoPendingTxt: (n) => `(${n} pending)`,
     videoPendingCalc: '(counting...)',
     importCookie: 'Import Cookie',
@@ -4435,7 +4435,7 @@ const T = {
     envCheckTime: (t) => `Checked at ${t}`,
     /* Asset pack (images for the text-style emoji) */
     packTitle: 'Asset pack',
-    packWhat: 'Once downloaded, text-style emoji in the chat viewer show as images.',
+    packWhat: 'Once downloaded, text-style emoji in the chat viewer (for example [grin]) show as images; the pictures come from Douyin, and without the pack they stay as plain text.',
     packAsk: 'Download now? You can also fetch it later from the About page.',
     packDownload: 'Download asset pack',
     packLater: 'Not now',
