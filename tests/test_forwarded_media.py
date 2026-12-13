@@ -61,7 +61,7 @@ def test_download_image_decrypts_origin(tmp_path, monkeypatch):
 
 
 def test_image_file_name_comes_from_the_link(tmp_path, monkeypatch):
-    """链接尾巴上有正经文件名时就用它（抖音的精灵素材就是这种）。"""
+    """链接尾巴上有正经文件名时就用它的主名；扩展名按解密出来的内容定（精灵素材就是这种）。"""
     from extractor.im_media import _server_image_name
 
     assert _server_image_name(
@@ -84,14 +84,16 @@ def test_image_file_name_comes_from_the_link(tmp_path, monkeypatch):
         "resource_url": {"skey": KEY, "origin_url_list": [
             "https://lf6-creative.dailygn.com/obj/dino/pet_elf/images/food/hotstick_card.png"]},
     }, SID)
-    assert path == "images/hotstick_card.png"
-    assert (images / "hotstick_card.png").read_bytes() == jpeg
+    # 链接写的是 .png，但解密出来是 jpeg：扩展名跟着内容走，别把 webp / jpeg 塞进 .png，
+    # 否则「这个文件下过没有」的判定会永远对不上（见 _looks_complete）。
+    assert path == "images/hotstick_card.jpg"
+    assert (images / "hotstick_card.jpg").read_bytes() == jpeg
     # 再问一次不该重新下载（按链接里的文件名找得到）
     assert download_direct_media({
         "aweType": 2702,
         "resource_url": {"skey": KEY, "origin_url_list": [
             "https://lf6-creative.dailygn.com/obj/dino/pet_elf/images/food/hotstick_card.png"]},
-    }, SID) == "images/hotstick_card.png"
+    }, SID) == "images/hotstick_card.jpg"
 
 
 def test_same_name_different_image_does_not_overwrite(tmp_path, monkeypatch):
@@ -185,7 +187,8 @@ def test_collect_cenc_jobs_and_skip_existing_mp4(tmp_path, monkeypatch):
     assert collect_cenc_jobs(bodies=[body]) == [{
         "file_id": SID, "tkey": "tk", "skey": "sk", "msg_id": f"srv_{SID}",
     }]
-    (videos / f"{SID}.mp4").write_bytes(b"mp4")
+    # 要有真的 mp4 文件头（ftyp）才算「已经下好」，半截文件会被当成没下过、重新下。
+    (videos / f"{SID}.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 24)
     assert collect_cenc_jobs(bodies=[body]) == []
 
 
@@ -292,15 +295,82 @@ def test_materialize_forward_card_counts_body_attachments(tmp_path, monkeypatch)
             {"server_message_id": "1000000000000000047", "content": {"text": "嗯"}},
         ]
     })
-    assert materialize_forward_card(raw, fetch=False) == {
-        "bodies": 2, "saved": 0, "covers": 0,
-    }
+    got = materialize_forward_card(raw, fetch=False)
+    assert got["bodies"] == 2
+    # fetch=False 时一个文件都不碰：新存 / 已有 / 卡片图都是 0
+    assert got["new"] == 0 and got["existing"] == 0 and got["covers"] == 0
 
 
 def test_materialize_forward_card_without_bodies():
     """不是合并转发（或没有正文包）时返回全零，不报错。"""
     from extractor.im_media import materialize_forward_card
 
-    assert materialize_forward_card(json.dumps({"content_json": "{}"}), fetch=False) == {
-        "bodies": 0, "saved": 0, "covers": 0,
-    }
+    got = materialize_forward_card(json.dumps({"content_json": "{}"}), fetch=False)
+    assert got["bodies"] == 0 and got["new"] == 0 and got["covers"] == 0
+
+def test_forward_card_second_run_reports_no_new_files(tmp_path, monkeypatch):
+    """同一条转发记录再跑一次：新存 0 个、以前就存好的 1 个。
+
+    回归用例（用户 2026-12-13）：以前把「本地已经有」也算成「存下」，于是每点一次
+    「下载转发聊天记录历史资源」都报同一个数，看着像每次都没生效。
+    """
+    from extractor.im_media import materialize_forward_card
+
+    _patch_media(monkeypatch, tmp_path)
+    monkeypatch.setattr("extractor.im_media._fetch",
+                        lambda url, timeout=20: _gcm(b"\xff\xd8\xff" + b"J" * 8))
+    raw = json.dumps({"forwarded_bodies": [{
+        "server_message_id": int(SID),
+        "content": {
+            "aweType": 2702,
+            "resource_url": {"skey": KEY, "origin_url_list": ["https://example.com/img"]},
+        },
+    }]})
+
+    first = materialize_forward_card(raw)
+    assert first["new"] == 1 and first["existing"] == 0
+
+    second = materialize_forward_card(raw)
+    assert second["new"] == 0 and second["existing"] == 1
+
+
+def test_emoji_stored_as_png_with_webp_content_is_reused(tmp_path, monkeypatch):
+    """表情的文件名带着 .png、内容其实是 webp —— 再跑一次要算「以前就存好了」。
+
+    这是「连着两次下载都报同一个新存数」的真正原因：抖音的表情大半是 webp，而链接尾巴
+    常常没有扩展名，于是存成了 xxx.png。以前按「扩展名对应的文件头」核对这个文件写完没有，
+    这种文件每轮都被判成「没下好」，于是每点一次「下载转发聊天记录历史资源」都会重新下载、
+    重新写盘，面板上永远是同一个「本次新存 243 个」（用户 2026-12-13 反馈）。
+    """
+    from extractor.im_media import _save_emoji, download_direct_media
+
+    _patch_media(monkeypatch, tmp_path)
+    webp = b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"x" * 200
+    emoji = tmp_path / "emoji"
+    (emoji / "owxAlreadySaved.png").write_bytes(webp)
+
+    def must_not_download(url, timeout=20):
+        raise AssertionError("本地已经有了，不该再去下载")
+
+    monkeypatch.setattr("extractor.im_media._fetch", must_not_download)
+    created = []
+    assert _save_emoji("https://cdn.example.com/obj/owxAlreadySaved", str(emoji),
+                       created=created) == "emoji/owxAlreadySaved.png"
+    assert created == []
+
+    # 转发记录那条也一样：算「以前就存好了」，不重新下载
+    stats = {"new": 0, "exists": 0}
+    assert download_direct_media({
+        "aweType": 500,
+        "url": {"url_list": ["https://cdn.example.com/obj/owxAlreadySaved"]},
+    }, SID, report=stats) == "emoji/owxAlreadySaved.png"
+    assert stats == {"new": 0, "exists": 1}
+
+    # 真有新表情时按文件头命名（webp 就写 .webp），以后不会再对不上
+    monkeypatch.setattr("extractor.im_media._fetch", lambda url, timeout=20: webp)
+    fresh = {"new": 0, "exists": 0}
+    assert download_direct_media({
+        "aweType": 500,
+        "url": {"url_list": ["https://cdn.example.com/obj/owxBrandNew"]},
+    }, "1000000000000000047", report=fresh) == "emoji/owxBrandNew.webp"
+    assert fresh == {"new": 1, "exists": 0}

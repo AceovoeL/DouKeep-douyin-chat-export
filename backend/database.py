@@ -10,7 +10,9 @@ from common.bubble_assets import bubble_id_from_raw_data
 from common.db import connect
 from common.display_rules import hidden_message_ids
 from common.owner import detect_owner
-from common.paths import DB_PATH  # re-exported for backward compatibility
+from common.paths import DB_PATH
+from common.i18n import log_text
+  # re-exported for backward compatibility
 
 
 def get_db():
@@ -139,7 +141,7 @@ def _write_computed_count(conv_id, value, message_count, last_message_time) -> b
         finally:
             conn.close()
     except Exception as exc:                      # noqa: BLE001 —— 写回失败不影响读
-        print(f"[!] 写回显示条数失败（{conv_id}）：{exc}")
+        print(log_text(f"[!] 写回显示条数失败（{conv_id}）：{exc}"))
         return False
 
 

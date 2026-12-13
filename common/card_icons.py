@@ -28,6 +28,7 @@ import re
 from urllib.parse import urlparse
 
 from common.paths import MEDIA_DIR
+from common.i18n import log_text
 
 #: 下载失败时把异常塞进调用方给的列表（见 save_card_icon 的 error_out）。
 #: 用 contextvar 而不是改 _fetch_icon 的签名：不少调用方 / 测试直接打桩
@@ -460,11 +461,15 @@ def find_card_icon(url: object) -> str | None:
     return None
 
 
-def save_card_icon(url: object, error_out: list | None = None) -> str | None:
+def save_card_icon(url: object, error_out: list | None = None, *,
+                   created: list | None = None) -> str | None:
     """下载并保存卡片图；返回相对路径。失败（一般是签名过期 403）返回 None。
 
     error_out：给了列表就把这次失败的异常塞进去，调用方据此判断「链接已经过期，
     下次别再白试」（见 common/media_retry.py 与 extractor/media_backfill.py）。
+
+    created：给了列表就在**这次真的写盘**之后把路径塞进去；本地早就有这份图时不会塞
+    —— 调用方靠它分清「本次新存」和「以前就存好了」。
     """
     if not is_allowed_icon_url(url):
         return None
@@ -490,10 +495,12 @@ def save_card_icon(url: object, error_out: list | None = None) -> str | None:
         return rel
     with open(target, "wb") as handle:
         handle.write(data)
+    if created is not None:
+        created.append(rel)
     return rel
 
 
-def save_card_icons(cj) -> list[str]:
+def save_card_icons(cj, *, created: list | None = None) -> list[str]:
     """把这张卡要存的图**全部**下载存好，返回相对路径（失败的那些跳过）。
 
     大多数卡只有一张图，喂食卡有两张（背景 + 食物）—— 两张都是带签名的临时链接，
@@ -502,7 +509,7 @@ def save_card_icons(cj) -> list[str]:
     saved = []
     for url in card_icon_urls(cj):
         try:
-            rel = save_card_icon(url)
+            rel = save_card_icon(url, created=created)
         except OSError:
             rel = None
         if rel:
@@ -528,7 +535,7 @@ def _fetch_icon(url: str) -> tuple[bytes | None, str]:
             content_type = resp.headers.get("Content-Type", "")
             data = resp.read(MAX_CARD_ICON_BYTES + 1)
     except (urllib.error.URLError, OSError, ValueError) as exc:
-        log.info("卡片图补拉失败（多半是签名过期）: %s (%s)", _short(url), type(exc).__name__)
+        log.info(log_text("卡片图补拉失败（多半是签名过期）: %s (%s)"), _short(url), type(exc).__name__)
         sink = _fetch_error.get()
         if sink is not None:
             sink.append(exc)

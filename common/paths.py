@@ -17,6 +17,7 @@
 """
 import os
 import shutil
+from common.i18n import log_text
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -93,6 +94,8 @@ ENV_CHECK_LOG = os.path.join(LOG_DIR, "env-check.log")
 EMOJI_PACK_LOG = os.path.join(LOG_DIR, "emoji_pack.log")
 #: 公网访问的隧道进程输出（排查「域名打不开」时看它）
 CLOUDFLARED_LOG = os.path.join(LOG_DIR, "cloudflared.log")
+#: 媒体下载与语音转写补充的过程记录（面板「日志」页的「媒体与转写」看的就是这份）
+MEDIA_LOG = os.path.join(LOG_DIR, "media.log")
 
 # ── 跨进程运行状态（小文件，给面板或 start.html 读） ────────────────────────
 #: 环境检测报告。写成 JavaScript（JSONP）是因为 start.html 是 file:// 页面，
@@ -140,6 +143,7 @@ _LEGACY_LAYOUT = {
     "launcher.log": "logs/launcher.log",
     "env-check.log": "logs/env-check.log",
     "emoji_pack.log": "logs/emoji_pack.log",
+    "media.log": "logs/media.log",
     "env-report.js": "env-report.js",
     "launcher-state.js": "launcher-state.js",
     "update-done.json": "update-done.json",
@@ -178,9 +182,9 @@ def migrate_legacy_layout() -> list[str]:
                 os.makedirs(parent, exist_ok=True)
             shutil.move(source, target)
         except OSError as exc:
-            print(f"[!] 旧文件没能搬到新位置：{source} → {target}（{exc}）", flush=True)
+            print(log_text(f"[!] 旧文件没能搬到新位置：{source} → {target}（{exc}）"), flush=True)
             continue
         moved.append(name)
     if moved:
-        print(f"[i] 已把 {len(moved)} 项从 data/ 搬到 config/：{'、'.join(moved)}", flush=True)
+        print(log_text(f"[i] 已把 {len(moved)} 项从 data/ 搬到 config/：{'、'.join(moved)}"), flush=True)
     return moved

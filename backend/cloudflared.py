@@ -45,6 +45,7 @@ import urllib.request
 
 from common import access as _access
 from common import paths
+from common.i18n import log_text
 
 #: 官方发布包的下载地址（按平台/架构拼文件名）
 RELEASE_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/{name}"
@@ -365,7 +366,7 @@ def download_binary(progress=None, cancelled=None, *, promote: bool = True) -> s
     # 镜像给什么就装什么，只剩一道「文件大于 10MB」的检查。
     urls = release_urls(official_only=not expected_digest)
     if not expected_digest:
-        print("[!] 拿不到官方摘要，本次只从官方地址下载 cloudflared")
+        print(log_text("[!] 拿不到官方摘要，本次只从官方地址下载 cloudflared"))
     for url in urls:
         if cancelled and cancelled():
             _drop_partial(part)

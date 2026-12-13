@@ -398,5 +398,5 @@ def test_panel_html_wires_the_automatic_restart():
         assert html.count(key + ":") == 2, f"{key} 需要中英文各一份"
     # 弹窗里的说明要提到「自动重启」，别让用户以为还要自己动手
     assert html.count("aboutUpdateStepsNote:") == 2
-    assert "自动重启后端服务" in html
-    assert "restarts the service automatically" in html
+    assert "更新后自动重启服务" in html
+    assert "Restart the service automatically" in html

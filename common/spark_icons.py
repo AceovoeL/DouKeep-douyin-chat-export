@@ -15,6 +15,7 @@ import re
 from urllib.parse import urlparse
 
 from common.paths import MEDIA_DIR
+from common.i18n import log_text
 
 log = logging.getLogger("app.media")
 
@@ -115,7 +116,7 @@ def save_spark_icon(url: object) -> str | None:
         with open(target, "wb") as handle:
             handle.write(data)
     except OSError as exc:
-        log.info("火花图标保存失败: %s (%s)", _short(url), type(exc).__name__)
+        log.info(log_text("火花图标保存失败: %s (%s)"), _short(url), type(exc).__name__)
         return None
     return f"{SPARK_ICON_DIR_NAME}/{filename}"
 
@@ -138,7 +139,7 @@ def _fetch_icon(url: str) -> bytes | None:
         with urllib.request.urlopen(request, timeout=15, context=context) as resp:
             data = resp.read(MAX_SPARK_ICON_BYTES + 1)
     except (urllib.error.URLError, OSError, ValueError) as exc:
-        log.info("火花图标下载失败: %s (%s)", _short(url), type(exc).__name__)
+        log.info(log_text("火花图标下载失败: %s (%s)"), _short(url), type(exc).__name__)
         return None
     if not data or len(data) > MAX_SPARK_ICON_BYTES:
         return None

@@ -39,6 +39,7 @@ from datetime import datetime, timedelta
 from backend import database
 from common import paths
 from extractor.im_media import cenc_video, live_photo_cenc
+from common.i18n import log_text
 
 #: 缓存多久（秒）。概览页每 60 秒轮询一次；120 秒意味着最多每两分钟在后台
 #: 重算一次，热缓存下几秒。数字不需要秒级新鲜，别把磁盘读满。
@@ -477,12 +478,12 @@ def _refresh_worker() -> None:
         try:
             disk = _read_disk()
         except Exception as exc:  # noqa: BLE001 —— 目录读不到就沿用旧的
-            print(f"[overview] 磁盘统计读取失败：{exc}", flush=True)
+            print(log_text(f"[overview] 磁盘统计读取失败：{exc}"), flush=True)
             disk = _cache[2] if _cache is not None else _empty_disk()
         with _lock:
             _cache = (time.time(), stats, disk)
     except Exception as exc:  # noqa: BLE001 —— 读库失败保留旧缓存，绝不把页面打挂
-        print(f"[overview] 数据库统计读取失败：{exc}", flush=True)
+        print(log_text(f"[overview] 数据库统计读取失败：{exc}"), flush=True)
     finally:
         with _lock:
             _refreshing = False
@@ -543,7 +544,7 @@ def _collect(force: bool = False) -> dict:
             stats = _read_stats()
             disk = _read_disk()
         except Exception as exc:  # noqa: BLE001
-            print(f"[overview] 强制刷新失败：{exc}", flush=True)
+            print(log_text(f"[overview] 强制刷新失败：{exc}"), flush=True)
             with _lock:
                 cache = _cache
             if cache is not None:

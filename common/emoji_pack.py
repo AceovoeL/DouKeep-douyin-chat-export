@@ -24,6 +24,7 @@ import urllib.error
 import urllib.request
 
 from common import paths
+from common.i18n import log_text
 
 #: 清单文件（进仓库；里面只有地址和哈希，没有图片本体）
 MANIFEST_PATH = paths.EMOJI_MANIFEST
@@ -142,12 +143,12 @@ def download(items: list[dict] | None = None, *, on_progress=None,
             _write(target, data)
             if not _hash_matches(item, data):
                 result["mismatched"] += 1
-                _log(f"[自检] {name}: 图片与清单里的 sha256 不一致（不影响使用）")
+                _log(log_text(f"[自检] {name}: 图片与清单里的 sha256 不一致（不影响使用）"))
             result["done"] += 1
         except Exception as exc:                      # 单张失败不该中断整批
             result["failed"] += 1
             result["failed_names"].append(name)
-            _log(f"[失败] {name}: {exc}")
+            _log(log_text(f"[失败] {name}: {exc}"))
         _notify(on_progress, result)
 
     result["elapsed"] = round(time.time() - started, 2)

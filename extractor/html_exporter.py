@@ -24,6 +24,7 @@ from extractor.exporter import (
     build_export_filename,
     sender_display_name,
 )
+from common.i18n import log_text
 
 #: 单个媒体文件内嵌上限：超大文件塞 base64 会把 HTML 和浏览器都拖垮
 _MAX_EMBED_BYTES = 8 * 1024 * 1024
@@ -106,7 +107,7 @@ class SingleFileHtmlExporter:
                 "ORDER BY last_message_time DESC LIMIT 1"
             ).fetchone()
         if not row:
-            print(f"[-] 未找到会话: {self.conv_name or '(any)'}")
+            print(log_text(f"[-] 未找到会话: {self.conv_name or '(any)'}"))
             return None
 
         conv_id, conv_name, conv_type = row["conv_id"], row["name"], row["conv_type"]
@@ -181,7 +182,7 @@ class SingleFileHtmlExporter:
                 pass
             raise
         size_mb = os.path.getsize(output_path) / (1024 * 1024)
-        print(f"[+] HTML 导出完成: {output_path} ({size_mb:.1f} MB, {len(rows)} 条消息)")
+        print(log_text(f"[+] HTML 导出完成: {output_path} ({size_mb:.1f} MB, {len(rows)} 条消息)"))
         return output_path
 
     def _build_row(self, msg, conn, media_dir, *, users_map, users_avatars,

@@ -10,6 +10,7 @@
 });
 </script>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<script src="/panel/i18n.js"></script>
 <title>Control Panel - 抖音聊天记录</title>
 <style>
 /* ── 外观设置的默认值（保存后被写在 body 的内联样式上覆盖） ── */
@@ -294,6 +295,33 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .log-box::-webkit-scrollbar-thumb, .conv-list-box::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
 /* 日志页：整页就一份日志，给它比别处的小日志框更高的固定高度，且始终显示 */
 .log-box.log-view { display: block; max-height: 62vh; min-height: 180px; }
+
+/* ── 下载任务的逐条结果：哪一条成功、哪一条没下到、为什么 ── */
+.dl-panel { margin-top: 6px; }
+.dl-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dl-sum { display: flex; gap: 12px; flex-wrap: wrap; font-size: calc(12px * var(--font-scale)); }
+.dl-chip { display: inline-flex; align-items: center; gap: 4px; }
+.dl-chip.dl-ok { color: var(--green); }
+.dl-chip.dl-fail { color: var(--red); }
+.dl-chip.dl-skip { color: var(--text3); }
+.dl-toggle { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer;
+  font-size: calc(12px * var(--font-scale)); }
+.dl-toggle:hover { text-decoration: underline; }
+.dl-list { margin-top: 6px; max-height: 240px; overflow-y: auto; border: 1px solid var(--border);
+  border-radius: 9px; padding: 6px 10px; background: var(--bg);
+  font-size: calc(12px * var(--font-scale)); }
+.dl-list::-webkit-scrollbar { width: 7px; }
+.dl-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+.dl-row { display: grid; grid-template-columns: 16px minmax(90px, 240px) 1fr; gap: 8px;
+  padding: 3px 0; border-bottom: 1px dashed var(--border); word-break: break-all; }
+.dl-row:last-child { border-bottom: 0; }
+.dl-mark { text-align: center; color: var(--text3); }
+.dl-row.dl-ok .dl-mark { color: var(--green); }
+.dl-row.dl-fail .dl-mark { color: var(--red); }
+.dl-name { font-family: var(--panel-mono); color: var(--text2); }
+.dl-why { color: var(--text3); }
+.dl-row.dl-fail .dl-why { color: var(--red); }
+.dl-more { color: var(--text3); padding-top: 6px; }
 
 .meta { font-size: calc(12px * var(--font-scale)); color: var(--text3); margin-top: 8px; }
 .meta a, .page-head a { color: var(--accent); text-decoration: none; }
@@ -617,8 +645,15 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
   max-height: calc(100vh - 48px); overflow-y: auto;
 }
 .confirm-head { display: flex; align-items: flex-start; gap: 12px; }
-/* 确认框不再摆图标块：标题直接起头，卡片更干净，字也更好读 */
-.confirm-icon { display: none; }
+/* 弹窗左侧的图标块：圆角方块 + 淡底，中间一个大字符（! … ☁ ⤓ ⇪ ⚙）。
+   尺寸和排版都在这条；.pack-icon / .ab-icon / .env-icon 只负责换颜色。 */
+.confirm-icon {
+  width: 38px; height: 38px; flex: 0 0 auto;
+  display: grid; place-items: center;
+  border-radius: 12px;
+  background: var(--dialog-icon-bg); color: var(--dialog-icon-fg);
+  font-size: 19px; font-weight: 800; line-height: 1;
+}
 .confirm-title { color: var(--dialog-title); font-size: 16px; font-weight: 700; line-height: 1.4; }
 .confirm-message { margin-top: 10px; color: var(--dialog-text); font-size: 13px; line-height: 1.7; white-space: pre-line; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
@@ -891,13 +926,7 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 
 /* -- Paused scrape badge -- */
 .status-paused { background: var(--yellow-bg); color: var(--yellow); }
-.status-paused::before { background: var(--yellow); }
-.status-paused::after {
-  content: ''; width: 5px; height: 5px; border-radius: 1px;
-  background: currentColor; margin-left: -1px;
-  animation: pauseBar 1.6s ease-in-out infinite;
-}
-@keyframes pauseBar { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+.status-paused::before { background: var(--yellow); animation: pulse 1.5s infinite; }
 
 /* -- Scrape error dialog (middle of the screen) -- */
 .error-dialog {
@@ -1966,6 +1995,22 @@ select, input[type=text], input[type=password], textarea {
     </div>
   </div>
 </div>
+<!-- 「一次只跑一个」被挡下的任务：弹这个窗说明原因。收起之后，右下角那张常驻通知继续留着，
+     直到用户自己点关闭（那份通知走的是后端的 job alerts，和出错通知是同一套）。 -->
+<div id="queueModal" class="confirm-modal" hidden onclick="if(event.target===this)closeQueueModal()">
+  <div class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="queueModalTitle" aria-describedby="queueModalMessage">
+    <div class="confirm-head">
+      <div class="confirm-icon" aria-hidden="true">…</div>
+      <div>
+        <div class="confirm-title" id="queueModalTitle"></div>
+        <div class="confirm-message" id="queueModalMessage"></div>
+      </div>
+    </div>
+    <div class="confirm-actions">
+      <button class="btn btn-outline" type="button" onclick="closeQueueModal()" data-i18n="queueCollapse">收起</button>
+    </div>
+  </div>
+</div>
 <!-- 公网访问：填域名 + 挂载进度（同一个弹窗从表单切成进度，再切成结果） -->
 <div id="publicModal" class="confirm-modal" hidden onclick="if(event.target===this)closePublicModal()">
   <div class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="publicModalTitle">
@@ -2050,7 +2095,7 @@ select, input[type=text], input[type=password], textarea {
            的下载工具（IDM 等）下好放进去，再点「我已放入指定位置」：项目内的下载会被
            停下，核对版本号一致后就装他这份。 -->
       <div class="pub-manual" id="cfUpdateManual" hidden>
-        <div class="meta" data-i18n="pubCfManualHint">下载太慢？用你自己的下载工具（比如 IDM）下好这个文件，放到下面这个位置，再点「我已放入指定位置」。</div>
+        <div class="meta" data-i18n="pubCfManualHint">下载太慢可以用自己的下载工具，放到下面这个位置后点「我已放入指定位置」。</div>
         <div class="pub-url-row">
           <span class="pub-url-label" data-i18n="pubCfManualMirror">镜像链接</span>
           <code id="cfUpdateManualMirror"></code>
@@ -2123,10 +2168,10 @@ select, input[type=text], input[type=password], textarea {
       <div class="ab-rels" id="updateModalRels"></div>
     </div>
     <!-- 说明与勾选放在滚动区外面：版本再多也一直看得见 -->
-    <div class="ab-dialog-note" data-i18n="aboutUpdateStepsNote">依次执行：下载代码包 → 装 Python 依赖 → 构建前端，然后自动重启后端服务。data、config、venv 和前端依赖不会被覆盖。</div>
+    <div class="ab-dialog-note" data-i18n="aboutUpdateStepsNote">会依次下载代码包、装 Python 依赖、构建前端并重启服务。data、config、venv 不受影响。</div>
     <label class="ab-restart-row">
       <input type="checkbox" id="updateAutoRestart" checked>
-      <span data-i18n="aboutUpdateAutoRestart">更新完成后自动重启服务（推荐；取消勾选则需自己重启）</span>
+      <span data-i18n="aboutUpdateAutoRestart">更新后自动重启服务（推荐）</span>
     </label>
     <div class="confirm-actions">
       <button class="btn btn-outline" type="button" onclick="closeUpdateModal()" data-i18n="aboutUpdateLater">稍后再说</button>
@@ -2167,7 +2212,7 @@ select, input[type=text], input[type=password], textarea {
         <!-- 这段说明跟着弹窗一直在（下载中、已装好、下载失败都在），因为它是「这个包是什么」+
              「不下会怎样」；下面那行 #packModalMessage 只说「现在什么状态」。
              只把说明挂在「问要不要下」那一种状态上时，装好的人再从「关于」页点开就看不到它。 -->
-        <div class="pack-what" id="packWhat" data-i18n="packWhat">下载后，聊天查看器里的文字表情（例如 [憨笑]）会显示成图片；图片来自抖音官方，不下就一直按文字显示。</div>
+        <div class="pack-what" id="packWhat" data-i18n="packWhat">下载后，聊天查看器里的文字表情会显示成图片。</div>
         <div class="confirm-message" id="packModalMessage" data-i18n="packAsk">是否现在下载？只下一次，之后也能从「关于」页补下。</div>
       </div>
     </div>
@@ -2273,7 +2318,7 @@ select, input[type=text], input[type=password], textarea {
 
     <!-- Scrape (conversation list + scraper) -->
     <div class="panel-page" id="page-scrape">
-      <div class="page-head"><h1 data-i18n="navScrape">采集</h1><p data-i18n="convListHint">点击"刷新会话列表"加载全部会话，再在下方勾选要处理的会话。</p></div>
+      <div class="page-head"><h1 data-i18n="navScrape">采集</h1><p data-i18n="convListHint">先点「刷新会话列表」，再勾选要处理的会话。</p></div>
   <div class="section">
     <h2><span data-i18n="convListTitle">会话列表</span> <span class="status status-idle" id="discoverStatus" data-i18n="idle">闲置</span></h2>
     <div class="row">
@@ -2313,6 +2358,7 @@ select, input[type=text], input[type=password], textarea {
     <div class="meta" style="margin-bottom:10px" data-i18n="voiceBackfillDesc">只补转写还没成功的语音，不重新采集聊天记录。</div>
     <div class="row">
       <button class="btn btn-primary" id="voiceBackfillBtn" onclick="startVoiceBackfill()" data-i18n="voiceBackfillBtn">补充历史语音转写</button>
+      <button class="btn btn-danger" id="voiceBackfillStopBtn" onclick="stopScrape()" style="display:none" data-i18n="stop">停止</button>
       <span class="status status-idle" id="voiceBackfillStatus" data-i18n="idle">闲置</span>
     </div>
     <div class="meta" id="voiceBackfillMsg" style="margin-top:6px"></div>
@@ -2320,16 +2366,24 @@ select, input[type=text], input[type=password], textarea {
   </div>
   <div class="section">
     <h2 data-i18n="mediaTitle">媒体下载</h2>
-    <div class="meta" style="margin-bottom:10px" data-i18n="mediaDesc">采集时将图片、表情包、实况图下载到本地，避免链接过期后无法显示。</div>
+    <div class="meta" style="margin-bottom:10px" data-i18n="mediaDesc">采集时把图片、表情包、实况图下载到本地，避免链接过期。</div>
     <label class="conv-check" style="margin-bottom:10px;cursor:pointer;">
       <input type="checkbox" id="downloadImagesToggle" onchange="toggleDownloadImages()">
       <span data-i18n="autoDownloadNew">新采集消息自动下载图片到本地</span>
     </label>
     <div class="row">
       <button class="btn btn-primary" id="backfillBtn" onclick="startBackfill()" data-i18n="backfillBtn">下载历史图片</button>
+      <button class="btn btn-danger" id="backfillStopBtn" onclick="stopBackfill()" style="display:none" data-i18n="stop">停止</button>
       <span class="status status-idle" id="backfillStatus" data-i18n="idle">闲置</span>
     </div>
     <div class="meta" id="backfillMsg" style="margin-top:6px"></div>
+    <div class="dl-panel" id="imagesDetails" hidden>
+      <div class="dl-bar">
+        <span class="dl-sum" id="imagesDetailsSum"></span>
+        <button type="button" class="dl-toggle" id="imagesDetailsToggle" onclick="toggleMediaDetails('images')"></button>
+      </div>
+      <div class="dl-list" id="imagesDetailsList" hidden></div>
+    </div>
 
     <label class="conv-check" style="margin:12px 0 10px;cursor:pointer;">
       <input type="checkbox" id="downloadForwardMediaToggle" onchange="toggleDownloadForwardMedia()">
@@ -2337,17 +2391,33 @@ select, input[type=text], input[type=password], textarea {
     </label>
     <div class="row">
       <button class="btn btn-primary" id="forwardMediaBackfillBtn" onclick="startForwardMediaBackfill()" data-i18n="forwardBackfillBtn">下载转发聊天记录历史资源</button>
+      <button class="btn btn-danger" id="forwardMediaBackfillStopBtn" onclick="stopForwardMediaBackfill()" style="display:none" data-i18n="stop">停止</button>
       <span class="status status-idle" id="forwardMediaBackfillStatus" data-i18n="idle">闲置</span>
     </div>
     <div class="meta" id="forwardMediaBackfillMsg" style="margin-top:6px"></div>
-    <div class="meta" data-i18n="forwardMediaHint">包含原图、表情包、实况图封面、分享卡封面，以及原视频和实况图小视频。</div>
+    <div class="dl-panel" id="forwardDetails" hidden>
+      <div class="dl-bar">
+        <span class="dl-sum" id="forwardDetailsSum"></span>
+        <button type="button" class="dl-toggle" id="forwardDetailsToggle" onclick="toggleMediaDetails('forward')"></button>
+      </div>
+      <div class="dl-list" id="forwardDetailsList" hidden></div>
+    </div>
+    <div class="meta" data-i18n="forwardMediaHint">含原图、表情包、实况图封面、分享卡封面和视频。</div>
 
     <div class="row" style="margin-top:10px">
       <button class="btn btn-primary" id="videoBackfillBtn" onclick="startVideoBackfill()" data-i18n="videoBackfillBtn">下载历史视频</button>
+      <button class="btn btn-danger" id="videoBackfillStopBtn" onclick="stopVideoBackfill()" style="display:none" data-i18n="stop">停止</button>
       <span class="status status-idle" id="videoBackfillStatus" data-i18n="idle">闲置</span>
       <span class="meta" id="videoPendingCount" style="margin-left:8px"></span>
     </div>
     <div class="meta" id="videoBackfillMsg" style="margin-top:6px"></div>
+    <div class="dl-panel" id="videosDetails" hidden>
+      <div class="dl-bar">
+        <span class="dl-sum" id="videosDetailsSum"></span>
+        <button type="button" class="dl-toggle" id="videosDetailsToggle" onclick="toggleMediaDetails('videos')"></button>
+      </div>
+      <div class="dl-list" id="videosDetailsList" hidden></div>
+    </div>
     <div class="meta" data-i18n="livePhotoHint">实况图的视频也使用「下载历史视频」一起下载。</div>
   </div>
     </div>
@@ -2487,8 +2557,8 @@ select, input[type=text], input[type=password], textarea {
       <button class="btn btn-primary" id="exportBtn" onclick="startExport()" data-i18n="exportBtn">导出</button>
       <a class="btn btn-success" id="downloadBtn" style="display:none;text-decoration:none" href="/panel/api/export/download" data-i18n="download">下载</a>
     </div>
-    <div class="meta" id="databaseExportHint" style="display:none;margin-top:6px" data-i18n="databaseExportHint">整库导出会生成一个可在本面板覆盖导入的 SQLite 文件。</div>
-    <div class="meta" id="txtExportHint" style="display:none;margin-top:6px" data-i18n="txtExportHint">只留昵称与正文，不含链接和跳转；同一个人连着发的消息只在第一条写昵称。</div>
+    <div class="meta" id="databaseExportHint" style="display:none;margin-top:6px" data-i18n="databaseExportHint">导出一个可被本面板覆盖导入的 SQLite 文件。</div>
+    <div class="meta" id="txtExportHint" style="display:none;margin-top:6px" data-i18n="txtExportHint">只留昵称与正文，不含链接；连续发言只在第一条写昵称。</div>
     <div class="row" id="exportNameStyleRow" style="display:none;margin-top:10px">
       <span class="meta" style="margin-top:0" data-i18n="nameStyleLabel">昵称写法:</span>
       <div class="toggle">
@@ -2515,7 +2585,7 @@ select, input[type=text], input[type=password], textarea {
   </div>
   <div class="section">
     <h2 data-i18n="databaseImportTitle">数据库覆盖导入</h2>
-    <div class="meta" style="margin-bottom:10px" data-i18n="databaseImportDesc">选择之前导出的 SQLite 文件。导入会覆盖当前数据库，导入前会自动保留一份旧数据库备份。</div>
+    <div class="meta" style="margin-bottom:10px" data-i18n="databaseImportDesc">选择之前导出的 SQLite 文件。导入会覆盖当前数据库，导入前自动备份。</div>
     <div class="row database-import-row">
       <input type="file" id="databaseImportFile" class="file-picker-input" accept=".db,.sqlite,.sqlite3,application/octet-stream" onchange="updateDatabaseFileName(this)">
       <label class="file-picker" for="databaseImportFile">
@@ -2605,7 +2675,7 @@ select, input[type=text], input[type=password], textarea {
         <span class="spacer"></span>
         <button class="btn btn-outline btn-sm" onclick="forgetAllPanelDevices()" data-i18n="lanForgetAll">全部取消信任</button>
       </div>
-      <div class="meta" style="margin-bottom:8px" data-i18n="panelDevicesHint">这些设备输对过面板密码，登录着面板和查看器。点「不再信任」会让它们立刻退出、重新输密码。</div>
+      <div class="meta" style="margin-bottom:8px" data-i18n="panelDevicesHint">这些设备已登录面板和查看器，点「不再信任」会让它们退出。</div>
       <div class="lan-device-list" id="panelDeviceList"></div>
     </div>
 
@@ -2615,7 +2685,7 @@ select, input[type=text], input[type=password], textarea {
         <span class="spacer"></span>
         <button class="btn btn-outline btn-sm" onclick="releaseAllPanelPendingDevices()" data-i18n="lanPendingReleaseAll">全部解除</button>
       </div>
-      <div class="meta" style="margin-bottom:8px" data-i18n="panelPendingHint">这些设备连续输错面板密码，已经被停下：确认是本人的设备后点「解除」，该设备才能重新登录。</div>
+      <div class="meta" style="margin-bottom:8px" data-i18n="panelPendingHint">这些设备因连错密码被暂停，点「解除」才能重新登录。</div>
       <div class="lan-device-list lan-pending-list" id="panelPendingList"></div>
     </div>
   </div>
@@ -2624,7 +2694,7 @@ select, input[type=text], input[type=password], textarea {
        自动重启一次，页面自己等它回来；访问密码和信任设备改完立刻生效，不用重启。 -->
   <div class="section" id="lanSection">
     <h2 data-i18n="lanTitle">局域网访问</h2>
-    <div class="meta" style="margin-bottom:12px" data-i18n="lanDesc">打开后，同一个局域网里的其它设备用自己的 IP 加端口就能打开控制面板和聊天查看器。开关变化需要重启一次服务（会自动完成），访问密码和信任设备改完立刻生效。</div>
+    <div class="meta" style="margin-bottom:12px" data-i18n="lanDesc">打开后，同一局域网的其它设备用本机 IP 加端口就能打开面板和查看器。开关变化会自动重启服务。</div>
 
     <div class="lan-switch-row">
       <label class="switch">
@@ -2661,7 +2731,7 @@ select, input[type=text], input[type=password], textarea {
          访问密码（那把锁同时管着公网），域名与隧道交给 backend/cloudflared.py。 -->
     <div class="pub-box" id="publicBox">
       <h2 data-i18n="pubTitle">公网访问</h2>
-      <div class="meta" style="margin-bottom:10px" data-i18n="pubDesc">用自己的域名从外网打开面板和聊天记录：不用公网 IP，也不用在路由器上开端口。</div>
+      <div class="meta" style="margin-bottom:10px" data-i18n="pubDesc">用自己的域名从外网打开面板和聊天记录。</div>
 
       <div id="publicMountRow">
         <button class="btn btn-primary" id="publicMountBtn" onclick="openPublicModal()" data-i18n="pubMountBtn">挂载到公网</button>
@@ -2723,7 +2793,7 @@ select, input[type=text], input[type=password], textarea {
         <span class="spacer"></span>
         <button class="btn btn-outline btn-sm" onclick="releaseAllPendingDevices()" data-i18n="lanPendingReleaseAll">全部解除</button>
       </div>
-      <div class="meta" style="margin-bottom:8px" data-i18n="lanPendingHint">这些设备连续输错访问密码，已经被停下：确认是本人的设备后点「解除」，该设备才能重新输入密码。</div>
+      <div class="meta" style="margin-bottom:8px" data-i18n="lanPendingHint">这些设备因连错访问密码被暂停，点「解除」才能重新输入。</div>
       <div class="lan-device-list lan-pending-list" id="lanPendingList"></div>
     </div>
 
@@ -2781,6 +2851,8 @@ select, input[type=text], input[type=password], textarea {
             <label for="logsKindRestart" data-i18n="logsKindRestart">重启过程</label>
             <input type="radio" name="logsKind" id="logsKindPublic" value="public" onchange="setLogsKind('public')">
             <label for="logsKindPublic" data-i18n="logsKindPublic">公网挂载</label>
+            <input type="radio" name="logsKind" id="logsKindMedia" value="media" onchange="setLogsKind('media')">
+            <label for="logsKindMedia" data-i18n="logsKindMedia">媒体与转写</label>
           </div>
           <span class="meta" id="logsFilePath" style="margin-top:0"></span>
         </div>
@@ -2849,7 +2921,7 @@ select, input[type=text], input[type=password], textarea {
             <span data-i18n="aboutTokenTitle">私有仓库凭据</span>
             <span class="status status-idle" id="abTokenBadge" data-i18n="aboutTokenNotSet">未设置</span>
           </div>
-          <div class="ab-token-note" data-i18n="aboutTokenWhy">私有仓库需要只读 Token 才能检测更新。它只存在本机 config/github_token，任何接口都不会返回它。</div>
+          <div class="ab-token-note" data-i18n="aboutTokenWhy">私有仓库需要只读 Token，只保存在本机 config/github_token。</div>
           <div class="ab-token-row">
             <input type="password" id="abTokenInput" data-i18n-placeholder="aboutTokenPlaceholder" placeholder="github_pat_… 或 ghp_…" autocomplete="off" spellcheck="false" />
             <button class="btn btn-primary btn-sm" id="abTokenSaveBtn" onclick="saveGithubToken()" data-i18n="aboutTokenSave">保存并验证</button>
@@ -2864,7 +2936,7 @@ select, input[type=text], input[type=password], textarea {
               <li data-i18n="aboutTokenStep3">Permissions → Repository permissions：Contents 设为 Read-only（Metadata 会自动变成 Read-only）</li>
               <li data-i18n="aboutTokenStep4">生成后复制粘贴到上面保存；Token 只在保存时校验一次</li>
             </ol>
-            <div class="ab-token-help-note" data-i18n="aboutTokenClassic">也可以用经典 Token（Tokens (classic)），只勾 repo 一项即可。</div>
+            <div class="ab-token-help-note" data-i18n="aboutTokenClassic">也可以用经典 Token（classic），只勾 repo。</div>
           </details>
         </div>
 
@@ -2884,7 +2956,7 @@ select, input[type=text], input[type=password], textarea {
               <span class="slider"></span>
             </label>
           </div>
-          <div class="ab-token-note" data-i18n="aboutAutoCheckNote">指定时间自动去远端比对版本。服务未运行时错过的那次不补跑。</div>
+          <div class="ab-token-note" data-i18n="aboutAutoCheckNote">到点自动比对远端版本，服务没运行时错过的不补跑。</div>
           <!-- 时间表和「定时」页的定时采集是同一套勾选逻辑（每天 / 每周几 / 每月哪几天 +
                好多个时间点），所以同一天可以检查好几次。这里只画复选框，规则 ⇄ 勾选的换算
                两边共用同一批 JS 函数，免得同样的规则两处各写一遍、还各错一遍。 -->
@@ -2974,7 +3046,7 @@ select, input[type=text], input[type=password], textarea {
                 <span data-i18n="aboutAutoCheckAutoUpdate">发现新版本时自动更新</span>
                 <span class="ab-instant-hint" data-i18n="aboutAutoCheckAutoInstant">勾选后立即生效。</span>
               </div>
-              <div class="ab-token-note" data-i18n="aboutAutoCheckAutoNote">打开后，检查到新版本会自动下载安装并重启服务。有采集、语音转写、下载任务在运行时只发通知；被替换的旧代码文件会先备份一份。</div>
+              <div class="ab-token-note" data-i18n="aboutAutoCheckAutoNote">发现新版本会下载安装并重启服务。有任务在运行时只发通知。</div>
             </div>
           </div>
         </div>
@@ -2998,7 +3070,7 @@ select, input[type=text], input[type=password], textarea {
 
       <div class="section">
         <h2><span data-i18n="envCheckTitle">环境检测</span> <span class="status status-idle" id="envStateBadge" data-i18n="idle">闲置</span></h2>
-        <div class="meta" data-i18n="envCheckDesc">检查 Python、Node.js、npm、ffmpeg、Playwright 浏览器内核等运行条件，只读判断，不改动系统。</div>
+        <div class="meta" data-i18n="envCheckDesc">检查 Python、Node.js、ffmpeg、Playwright 等运行条件，只读判断。</div>
         <div class="row" style="margin-top:12px">
           <button class="btn btn-primary" id="envCheckBtn" onclick="openEnvCheck()" data-i18n="envCheckBtn">环境检测</button>
           <span class="meta" id="envCheckMeta" data-i18n="envCheckHint">重新检查本机运行条件。</span>
@@ -3089,11 +3161,11 @@ const T = {
     scanQr: '扫码登录',
     cancel: '取消',
     clearSession: '清除会话',
-    clickScreenshotHint: '点击截图进行交互。下方输入文本后回车发送。',
+    clickScreenshotHint: '点截图可交互，下方输入文字回车发送。',
     typeAndEnter: '输入文字后回车发送...',
     convListTitle: '会话列表',
     refreshConvList: '刷新会话列表',
-    convListHint: '点击"刷新会话列表"加载全部会话，再在下方勾选要处理的会话。',
+    convListHint: '先点「刷新会话列表」，再勾选要处理的会话。',
     scraperTitle: '采集',
     incremental: '增量',
     full: '全量',
@@ -3119,7 +3191,7 @@ const T = {
     schedMonthdays: '每月哪几天',
     schedTimes: '几点执行',
     schedMinute: '分钟',
-    schedMinuteHint: '上面所有时间点共用「分钟」这一项。',
+    schedMinuteHint: '所有时间点共用这个分钟。',
     schedMinuteOption: (m) => `${m}分`,
     schedMinutePick: '选择分钟',
     schedMinuteCustom: '自定义…',
@@ -3152,30 +3224,30 @@ const T = {
     schedNeedMonthdays: '请至少勾选一个日期',
     schedAdvanced: '高级：直接写 cron 表达式（分 时 日 月 周）',
     schedApplyCron: '应用表达式',
-    schedCustomCron: '现在用的是高级里的自定义表达式。',
+    schedCustomCron: '当前用的是自定义表达式。',
     schedSavedOff: '已关闭定时采集。',
     exportTitle: '导出/导入',
     exportBtn: '导出',
     exportNeedConv: '请先勾选要导出的会话（要全部记录请选「整个数据库」）',
     download: '下载',
     txtFormat: '纯文本 TXT（仅含昵称与正文）',
-    txtExportHint: '只留昵称与正文，不含链接和跳转；同一个人连着发的消息只在第一条写昵称。',
+    txtExportHint: '只留昵称与正文，不含链接；连续发言只在第一条写昵称。',
     nameStyleLabel: '昵称写法:',
     nameStyleFull: '不代替',
     nameStyleNumber: '以数字代替昵称',
     nameStyleLetter: '以字母代替昵称',
     htmlFormat: '单文件 HTML（浏览器直接打开）',
     databaseFormat: '整个数据库（SQLite，可导入）',
-    databaseExportHint: '整库导出会生成一个可在本面板覆盖导入的 SQLite 文件。',
+    databaseExportHint: '导出一个可被本面板覆盖导入的 SQLite 文件。',
     databaseImportTitle: '数据库覆盖导入',
-    databaseImportDesc: '选择之前导出的 SQLite 文件。导入会覆盖当前数据库，导入前会自动保留一份旧数据库备份。',
+    databaseImportDesc: '选择之前导出的 SQLite 文件。导入会覆盖当前数据库，导入前自动备份。',
     databaseChooseFile: '选择 SQLite 文件',
     databaseNoFile: '未选择任何文件',
     databaseImportBtn: '导入并覆盖数据库',
     databaseImportEmpty: '请选择 SQLite 数据库文件',
     databaseImportRunning: '正在导入数据库，请稍候...',
     databaseImportSuccess: '数据库导入完成，请刷新会话列表。',
-    confirmDatabaseImport: '导入会覆盖当前数据库，导入前会自动保留旧数据库备份。确定继续吗？',
+    confirmDatabaseImport: '导入会覆盖当前数据库（导入前自动备份）。确定继续吗？',
     passwordTitle: '密码',
     passwordDesc: '设置密码以保护聊天查看器和控制面板。',
     enterPassword: '输入密码',
@@ -3196,24 +3268,24 @@ const T = {
     noPasswordSet: '未设置密码（查看器公开）',
     passwordIsSet: '密码已设置',
     lanTitle: '局域网访问',
-    lanDesc: '打开后，同一局域网里的其它设备用本机 IP 加端口就能打开面板和查看器。开关变化会自动重启一次服务；访问密码和信任设备改完立刻生效。',
+    lanDesc: '打开后，同一局域网的其它设备用本机 IP 打开面板和查看器。开关切换会自动重启服务。',
     lanEnableLabel: '向局域网开放',
-    lanHostOff: '当前只允许本机访问（127.0.0.1），局域网里的其它设备连不上。',
-    lanHostOn: '当前允许局域网访问（监听 0.0.0.0），下面的地址在同一个局域网里都能打开。',
+    lanHostOff: '当前只允许本机访问。',
+    lanHostOn: '已允许局域网访问，下面的地址在局域网内都能打开。',
     lanHostPendingOn: (h) => `正在重启服务，改成允许局域网访问（监听 ${h}）…`,
     lanHostPendingOff: (h) => `正在重启服务，改成只允许本机访问（监听 ${h}）…`,
     lanPwLabel: '访问需要密码',
-    lanPwHint: '不设密码时，局域网内任何设备都可以访问。',
+    lanPwHint: '不设密码时局域网内任何设备都能访问。',
     lanPwPlaceholder: '访问密码',
-    lanPwNoteEmpty: '当前没有访问密码：局域网内任何设备都可以访问。',
-    lanPwSet: '访问密码已设置。局域网设备首次访问需要输入密码，之后会被记住。',
+    lanPwNoteEmpty: '当前没有访问密码。',
+    lanPwSet: '访问密码已设置，设备首次访问需要输入。',
     lanPwChangeTitle: '更换访问密码？',
     lanPwChangeOk: '更换',
     lanPwChangeHint: (n) => n
-      ? `换密码会把现在这 ${n} 台设备（局域网 + 公网）的登录态全部清空，它们都要用新密码重新进。确定要换吗？`
-      : '换密码会把所有设备（局域网 + 公网）的登录态清空，它们都要用新密码重新进。确定要换吗？',
+      ? `换密码会让 ${n} 台设备退出登录，都要用新密码重新进。确定吗？`
+      : '换密码会让所有设备退出登录，都要用新密码重新进。确定吗？',
     lanPwSavedLoggedOut: (n) => `访问密码已更换：${n} 台设备的登录态已清空，都要用新密码重新进。`,
-    lanPwCleared: '访问密码已取消：局域网内任何设备都可以访问。',
+    lanPwCleared: '访问密码已取消，局域网内任何设备都能访问。',
     lanPwNeedValue: '请先输入访问密码',
     lanPwRequired: '已开启访问密码，请设置一个密码。',
     lanAddressesTitle: '局域网地址',
@@ -3221,43 +3293,43 @@ const T = {
     lanAddrViewer: '聊天查看器',
     lanDevicesTitle: '信任设备',
     lanForgetAll: '全部取消信任',
-    lanDevicesEmpty: '还没有设备通过访问密码。局域网设备首次输入访问密码后会出现在这里。',
+    lanDevicesEmpty: '还没有设备通过访问密码。',
     lanDevicesCount: (n) => `共 ${n} 台设备`,
     lanDeviceCurrent: '本机',
     lanDeviceTrustedAt: (t) => `首次访问 ${t}`,
     lanForget: '不再信任',
     lanForgetConfirmTitle: '不再信任这台设备',
     lanForgetConfirmOk: '不再信任',
-    lanForgetHint: (name) => `不再信任「${name}」？这台设备下次访问要重新输入访问密码。`,
-    lanForgetAllConfirm: (n) => `取消信任全部 ${n} 台设备？它们下次访问都要重新输入访问密码。`,
-    lanForgotten: '已取消信任，这台设备下次访问要重新输入访问密码。',
-    lanForgetBothHint: (name) => `「${name}」在「访问密码」和「面板密码」两份名单里都有记录：两边会一起删，这台设备下次要重新输两个密码。确定吗？`,
+    lanForgetHint: (name) => `不再信任「${name}」？下次访问要重新输入密码。`,
+    lanForgetAllConfirm: (n) => `取消信任全部 ${n} 台设备？`,
+    lanForgotten: '已取消信任，下次访问要重新输入密码。',
+    lanForgetBothHint: (name) => `「${name}」在两份名单里都有记录，会一起删除。确定吗？`,
     lanForgetBothTitle: '两边一起删除',
     lanForgetBothOk: '两边一起删',
-    lanForgottenBoth: '两份列表里的这台设备都已取消信任。',
+    lanForgottenBoth: '两份列表都已取消信任。',
     panelGuardTitle: '登录保护',
     panelDevicesTitle: '信任设备',
-    panelDevicesHint: '这些设备输对过面板密码，登录着面板和查看器。点「不再信任」会让它们立刻退出、重新输密码。',
+    panelDevicesHint: '这些设备已登录面板和查看器，点「不再信任」会让它们退出。',
     panelPendingTitle: '需手动确认',
-    panelPendingHint: '这些设备连续输错面板密码，已经被停下：确认是本人的设备后点「解除」，该设备才能重新登录。',
+    panelPendingHint: '这些设备因连错密码被暂停，点「解除」才能重新登录。',
     loginLockedWait: (when) => `连续输错次数过多，登录已锁定，大约 ${when} 后可以再试。`,
-    loginDevicePaused: '这台设备因多次输错密码已被暂停，请在运行服务的那台电脑上解除。',
+    loginDevicePaused: '这台设备因多次输错密码被暂停，请在运行服务的电脑上解除。',
     lanForgetAllDone: (n) => `已取消信任 ${n} 台设备。`,
     lanNoDevicesYet: '还没有被信任的设备。',
     lanGuardTitle: '登录保护',
-    lanGuardCounting: (n, limit) => `最近有 ${n} 次访问密码输错。连错 ${limit} 次会锁定登录。`,
-    lanGuardLocked: (when) => `登录入口已锁住：有人一直在连错访问密码，大约到 ${when} 才能再试。`,
+    lanGuardCounting: (n, limit) => `最近输错 ${n} 次，连错 ${limit} 次会锁定登录。`,
+    lanGuardLocked: (when) => `连续输错已被锁定，约 ${when} 后可再试。`,
     lanGuardClear: '立即解锁',
     lanGuardClearTitle: '立即解锁并清零',
     lanGuardClearOk: '解锁',
-    lanGuardClearHint: (n) => `现在有 ${n} 次输错记录。清零之后所有人能马上再试一次密码。`,
+    lanGuardClearHint: (n) => `现有 ${n} 次输错记录，清零后所有人可立即重试。`,
     lanGuardCleared: '已清零并解锁。',
     lanGuardDevicesCount: (n) => `共 ${n} 台设备输错密码`,
     lanGuardDeviceMeta: (n, when) => `连续输错 ${n} 次 · 最近一次 ${when}`,
     lanGuardFirstAt: (when) => `最早一次 ${when}`,
     lanGuardDevicesEmpty: '还没有设备输错密码。',
     lanPendingTitle: '需手动确认',
-    lanPendingHint: '这些设备连续输错访问密码，已经被停下：确认是本人的设备后点「解除」，该设备才能重新输入密码。',
+    lanPendingHint: '这些设备因连错访问密码被暂停，点「解除」才能重新输入。',
     lanPendingEmpty: '没有设备需要手动确认。',
     lanPendingCount: (n) => `共 ${n} 台设备待确认`,
     lanPendingAt: (t) => `暂停于 ${t}`,
@@ -3268,26 +3340,26 @@ const T = {
     lanPendingReleaseOk: '解除',
     lanPendingReleaseAllTitle: '解除全部暂停',
     lanPendingReleaseAllOk: '全部解除',
-    lanPendingReleaseHint: (name) => `解除「${name}」的暂停？解除后这台设备可以重新输入访问密码。`,
-    lanPendingReleaseAllConfirm: (n) => `解除全部 ${n} 台设备的暂停？它们都可以重新输入访问密码。`,
-    lanPendingReleased: '已解除，这台设备可以重新输入访问密码。',
+    lanPendingReleaseHint: (name) => `解除「${name}」的暂停？解除后可以重新输入密码。`,
+    lanPendingReleaseAllConfirm: (n) => `解除全部 ${n} 台设备的暂停？`,
+    lanPendingReleased: '已解除，可以重新输入密码。',
     lanPendingReleasedAll: (n) => `已解除 ${n} 台设备。`,
     lanPendingEmptyStatus: '没有需要手动确认的设备。',
     lanRestartWait: (s) => `正在重启服务以应用设置，页面会自己刷新…（已等 ${s} 秒）`,
-    lanRestartTimeout: '服务还没回来。请查看「日志」页的重启过程，或手动重启一次服务（start.ps1 / start.sh）。',
+    lanRestartTimeout: '服务还没回来，请看「日志」页或手动重启一次。',
     lanSaved: '设置已保存。',
-    lanDevMode: '开发模式（uvicorn --reload）下不会自动重启，请手动重启一次服务让监听地址生效。',
+    lanDevMode: '开发模式下不会自动重启，请手动重启一次。',
     lanEnableFailed: '没能自动重启服务，请手动重启一次（start.ps1 / start.sh）。',
     lanOffClosesPublicTitle: '关闭局域网访问',
     lanOffClosesPublicOk: '关闭',
-    lanOffClosesPublic: '公网访问是搭在局域网访问上的：关掉它，公网入口也会一起关掉（域名留着 —— 重新打开局域网访问后点一次「挂载到公网」就能挂回去）。',
+    lanOffClosesPublic: '公网访问依附于局域网访问，关掉它公网入口也会关闭（域名保留）。',
     lanPublicClosed: '设置已保存；公网访问也一起关掉了（域名留着）。',
     pubTitle: '公网访问',
-    pubDesc: '用自己的域名从外网打开面板和聊天记录：不用公网 IP，也不用在路由器上开端口。',
+    pubDesc: '用自己的域名从外网打开面板和聊天记录。',
     pubMountBtn: '挂载到公网',
     pubViewProgress: '查看挂载进度',
     pubNeedLan: '要先把上面的「向局域网开放」打开。',
-    pubNeedPassword: '要先在「局域网访问」里设一个访问密码 —— 局域网访问密码就是公网访问密码。',
+    pubNeedPassword: '要先在「局域网访问」里设访问密码，它就是公网访问密码。',
     pubRestart: '重新启动',
     pubDisable: '关闭公网访问',
     pubRemoveBtn: '彻底移除',
@@ -3304,22 +3376,22 @@ const T = {
     pubCopied: '已复制',
     pubOpen: '打开',
     pubModalTitle: '挂载到公网',
-    pubModalDesc: '填一个已经托管在 Cloudflare 的域名（一级域名或子域名都行），挂好之后就用它从外网打开这台电脑上的面板和聊天记录。首次挂载会下载一个小程序（约 50MB），并需要你在浏览器里授权一次。',
+    pubModalDesc: '填一个已托管在 Cloudflare 的域名，挂好后就能从外网打开面板和聊天记录。首次挂载会下载 cloudflared（约 50MB）并需要授权一次。',
     pubDomainLabel: '域名',
     pubDomainPlaceholder: '例如 chat.example.com',
     pubDomainHint: '只填域名就行，不要带 http:// 、斜杠或端口。',
-    pubNoPasswordWarn: '现在<b class="risk-strong">没有访问密码</b>：挂上公网后，<b class="risk-strong">任何知道这个域名的人都能直接打开你的面板和聊天记录</b>（图片、语音、转写内容都在里面）。建议先在下面设一个。',
+    pubNoPasswordWarn: '现在<b class="risk-strong">没有访问密码</b>：挂上公网后，<b class="risk-strong">任何知道这个域名的人都能打开面板和聊天记录</b>。建议先设一个。',
     pubPasswordPlaceholder: '访问密码（建议 8 位以上）',
     pubPasswordSetBtn: '设置',
     pubPasswordNeedValue: '请先输入访问密码',
     pubPasswordSaved: '访问密码已设置。',
     pubRiskConfirmTitle: '不设访问密码就挂载？',
-    pubRiskConfirm: '公网访问开着却<b class="risk-strong">没有访问密码</b>，等于把聊天记录<b class="risk-strong">直接公开在互联网上</b>：任何人只要知道这个域名，就能<b class="risk-strong">打开面板和聊天查看器</b>，图片、语音、转写内容都可以被看到和下载。确定要这样挂载吗？',
+    pubRiskConfirm: '没有访问密码就挂公网，等于把聊天记录<b class="risk-strong">公开在互联网上</b>：任何人知道域名就能<b class="risk-strong">打开面板和查看器</b>。确定继续吗？',
     pubRiskConfirmOk: '确认不设密码',
     pubClearPasswordTitle: '清除访问密码？',
     pubClearPasswordOk: '确认清除密码',
-    pubClearPassword: '清除访问密码之后，外面（局域网和公网）就<b class="risk-strong">不用密码也能进</b>了：任何知道这个域名的人都能<b class="risk-strong">直接打开面板和聊天查看器</b>（图片、语音、转写内容都在里面）。公网访问不会被关掉。确定要清除吗？',
-    pubWarnNoPassword: '<b class="risk-strong">当前没有访问密码</b>：任何知道这个域名的人都能直接打开面板和聊天记录，建议马上设一个。',
+    pubClearPassword: '清除后局域网和公网就<b class="risk-strong">不用密码也能进</b>了，任何知道域名的人都能<b class="risk-strong">打开面板和查看器</b>。确定要清除吗？',
+    pubWarnNoPassword: '<b class="risk-strong">当前没有访问密码</b>：任何知道域名的人都能打开面板和聊天记录。',
     pubStartBtn: '开始挂载',
     pubProgressTitle: '正在挂载到公网…',
     pubStepBinary: '准备 cloudflared 程序',
@@ -3331,37 +3403,37 @@ const T = {
     pubDownloadText: (pct, done, total) => `正在下载 cloudflared… ${pct}%（${done} / ${total} MB）`,
     pubAuthHint: '浏览器里选中你的域名，点一下「授权」。没弹出窗口的话用下面这个按钮：',
     pubAuthBtn: '再打开一次授权页面',
-    pubAuthNote: '授权只需要做这一次，以后不用再点。若浏览器提示「现有实例正在以提升的权限运行」，点「否」，改用上面的链接打开即可。',
-    pubAuthNoteElevated: '授权只需要做这一次。你这台电脑的服务是<b class="risk-strong">以管理员身份</b>运行的：浏览器多半会提示「现有实例正在以提升的权限运行」，点「否」，改用上面的链接打开；想以后不再提示，用普通身份重启一次服务即可。',
+    pubAuthNote: '授权只需一次，以后不用再点。提示「提升的权限运行」时点「否」。',
+    pubAuthNoteElevated: '授权只需一次。服务以<b class="risk-strong">管理员身份</b>运行，浏览器提示「提升的权限运行」时点「否」即可。',
     pubAuthUrlWaiting: '（正在获取授权链接…）',
     pubDone: (url) => `全部完成。现在可以用 ${url} 打开了。`,
     pubTimeout: '等太久没等到授权，已经取消。',
     pubErrorPrefix: '没成功：',
     pubDomainBad: '域名格式不对，只填域名（例如 chat.example.com）。',
-    pubWarnDnsExists: '这个域名上已经有别的解析记录了，没替你改。如果打开显示「找不到此网页」，说明它没指到这台电脑 —— 点下面的「把解析改到这台电脑」。',
-    pubWarnVerify: '域名还没指回这台电脑：可能解析还没生效，也可能指到了别处。等几分钟刷新；一直不行就点下面的「把解析改到这台电脑」。',
+    pubWarnDnsExists: '这个域名已有别的解析记录，没替你改。打不开就点下面的「把解析改到这台电脑」。',
+    pubWarnVerify: '域名还没指回这台电脑，等几分钟刷新，或用下面的按钮改解析。',
     pubFixDnsBtn: '把解析改到这台电脑',
     pubDnsFixed: '已把解析改到这台电脑，等一两分钟再打开域名试试。',
     pubDnsNoDomain: '还没挂过域名，先点「挂载到公网」。',
     pubDnsFixFailed: '改解析没成功，原因看「日志 → 公网挂载」最后几行。',
     pubDisableConfirmTitle: '关闭公网访问',
     pubDisableConfirmOk: '关闭',
-    pubDisableConfirm: '关闭后域名就打不开了，隧道进程会停掉。域名和 Cloudflare 上的记录都留着，重新点「挂载到公网」不用再填。',
+    pubDisableConfirm: '关闭后域名打不开，隧道会停掉。域名和 Cloudflare 记录都保留。',
     pubDisabled: '公网访问已关闭。',
     pubRemoveConfirmTitle: '彻底移除公网访问',
     pubRemoveConfirmOk: '彻底移除',
-    pubRemoveConfirm: '会做三件事：停掉隧道、删掉 Cloudflare 上这条隧道、删掉这个域名的解析记录。Cloudflare 账号的授权和下载好的程序都留着（下次不用重新授权、也不用重新下载）。确定吗？',
+    pubRemoveConfirm: '会停掉隧道，并删掉 Cloudflare 上的隧道和域名解析。账号授权和已下载的程序保留。确定吗？',
     pubRemoved: '已彻底移除。',
-    pubRemoveDnsManual: '隧道已经删掉了，但那条解析记录请到 Cloudflare 的 DNS 页面手动删一下。',
+    pubRemoveDnsManual: '隧道已删除，那条解析记录请在 Cloudflare DNS 页面手动删掉。',
     pubLogHint: '挂载日志（和「日志 → 公网挂载」里那份是同一批输出）：',
-    pubErrRoot: '域名已经被 Cloudflare 接收，但域名解析没能建起来（可能被别的记录占着）。',
+    pubErrRoot: '域名解析没能建起来，可能被别的记录占着。',
     pubErrCreate: '创建隧道失败，请稍后重试。',
-    pubErrStart: '隧道没能在 Cloudflare 上连上，请稍后重试（可以看「日志」页里的 cloudflared 日志）。',
+    pubErrStart: '隧道没能连上 Cloudflare，请稍后重试。',
     pubErrAuth: '还没等到浏览器里的授权。',
-    pubErrAuthFailed: 'cloudflared 在授权过程中自己退出了 —— 多半是它连不上 Cloudflare 的接口。原因见下面这段原文。',
-    pubErrAuthDns: '你的网络把 <b class="risk-strong">api.cloudflare.com 解析到了错误的地址</b>（那不是 Cloudflare 的服务器），所以云端授权根本没法完成，点多少次「授权」都一样。把电脑或路由器的 DNS 改成 <b class="risk-strong">1.1.1.1</b> 或 <b class="risk-strong">223.5.5.5</b> 之后重新挂载即可。',
+    pubErrAuthFailed: 'cloudflared 在授权时退出了，多半连不上 Cloudflare，原因见下方原文。',
+    pubErrAuthDns: '你的网络把 <b class="risk-strong">api.cloudflare.com 解析到了错误地址</b>，授权没法完成。把 DNS 改成 <b class="risk-strong">1.1.1.1</b> 或 <b class="risk-strong">223.5.5.5</b> 后重新挂载。',
     pubErrorRaw: 'cloudflared 的原话：',
-    pubErrDownload: 'cloudflared 下载失败（网络中断）。已经下好的部分会留着，重试会接着下。',
+    pubErrDownload: '下载失败，已下好的部分会留着，重试接着下。',
     pubErrUnknown: '出了点意外，请重试；还不行就看看服务端日志。',
     pubCfUpdateBtn: '更新 cloudflared',
     pubCfUpdateView: '查看更新进度',
@@ -3371,7 +3443,7 @@ const T = {
     pubCfUpdateCancelling: '正在取消…',
     pubCfUpdateDoneBtn: '完成',
     pubCfUpdateProgressTitle: '正在更新 cloudflared…',
-    pubCfUpdateProgressDesc: '先去 GitHub 问一句有没有新版本，有新版本才下载（约 50MB）。下载不会停隧道；替换时隧道会短暂断开，完成后自动重连。如果页面暂时打不开，隧道恢复后会自己接上。',
+    pubCfUpdateProgressDesc: '先去 GitHub 查新版本，有新版本才下载（约 50MB）。替换时隧道会短暂断开，完成后自动重连。',
     pubCfUpdateDoneTitle: 'cloudflared 已更新',
     pubCfUpdateFailedTitle: '更新失败',
     pubCfUpdateStepDownload: '下载新版本',
@@ -3388,8 +3460,8 @@ const T = {
     pubCfVersionNew: (cur, latest) => `cloudflared ${cur}（有新版本 ${latest}）`,
     pubCfChecking: '正在检查有没有新版本…',
     pubCfUpdateConfirm: (cur, latest) => latest
-      ? `检查到新版本 ${latest}（当前 ${cur || '未知版本'}）。将从 Cloudflare 官方下载并替换它，下载约 50MB；替换时会停一下隧道（如果你正通过公网域名打开面板，页面会短暂断开，隧道重启后自动恢复），新版本起不来会自动回滚。继续？`
-      : `没能确认最新版本（网络不通或 GitHub 没回话），将直接下载 Cloudflare 官方最新版并核对（当前 ${cur || '未知版本'}）。下载约 50MB；替换时会停一下隧道，新版本起不来会自动回滚。继续？`,
+      ? `检查到新版本 ${latest}（当前 ${cur || '未知版本'}），将从 Cloudflare 官方下载并替换，约 50MB。替换时隧道会短暂断开，失败自动回滚。继续？`
+      : `没能确认最新版本，将直接下载 Cloudflare 官方最新版（当前 ${cur || '未知版本'}），约 50MB。替换时隧道会短暂断开，失败自动回滚。继续？`,
     pubCfUpdateRunning: (pct, stage) => pct == null ? `正在更新…（${stage}）` : `正在更新… ${pct}%`,
     pubCfUpdateDoneText: (from, to) => from && to ? `已更新：${from} → ${to}` : `已更新到最新版${to ? ' ' + to : ''}。`,
     pubCfUpdateTunnelRestarted: '隧道已用新版本重新连上 Cloudflare。',
@@ -3403,14 +3475,14 @@ const T = {
     pubCfUpdateCancelled: '已取消更新。',
     pubCfUpdateManualBtn: '我已放入指定位置',
     pubCfManualStopped: '已停止下载',
-    pubCfManualHint: '下载太慢？用你自己的下载工具（比如 IDM）下好这个文件，放到下面这个位置，再点「我已放入指定位置」：项目内的下载会停下，直接装你放的这份。',
+    pubCfManualHint: '下载太慢可以用自己的下载工具，放到下面这个位置后点「我已放入指定位置」。',
     pubCfManualMirror: '镜像链接',
     pubCfManualOfficial: '官方链接',
     pubCfManualPath: '放到这里',
     pubCfManualMissing: '指定位置没找到文件。',
-    pubCfManualInvalid: '你放的文件不是能运行的 cloudflared（可能没下完）。',
+    pubCfManualInvalid: '这个文件不是能运行的 cloudflared（可能没下完）。',
     pubCfManualVersion: '你放的版本和最新版对不上，没有安装。',
-    pubCfManualProgressDesc: '正在核对指定位置的文件版本并安装。替换时隧道会短暂断开，完成后自动重连。',
+    pubCfManualProgressDesc: '正在核对文件并安装，替换时隧道会短暂断开。',
     notifyTitle: '通知',
     notifyDesc: '采集失败时通过 Server酱 推送到微信。',
     notifyPlaceholder: 'SCT... SendKey',
@@ -3432,26 +3504,43 @@ const T = {
     confirmMultiExport: (n) => '将导出 ' + n + ' 个会话并打包为 zip，是否继续？',
     fullScrapeConfirmTitle: '确认全量采集',
     fullScrapeConfirmOk: '继续采集',
-    confirmFullScrape: '全量采集会先删除目标会话的本地消息，再写入抖音当前能提供的记录。抖音通常只保留约一年，超过一年的本地历史可能丢失。建议先导出整库备份。',
+    confirmFullScrape: '全量采集会先删除本地消息再写入抖音现有记录。抖音通常只保留约一年，超出的历史会丢失。建议先备份整库。',
+    dlOk: '成功',
+    dlFail: '失败',
+    dlSkip: '跳过',
+    dlShow: '展开明细',
+    dlHide: '收起明细',
+    dlMore: (shown, kept) => '只显示最近 ' + shown + ' 条，这一轮一共记下 ' + kept + ' 条。',
     mediaTitle: '媒体下载',
-    mediaDesc: '采集时把图片/表情包/实况图下载到本地，避免抖音 CDN 链接过期后无法显示。',
+    mediaDesc: '采集时把图片、表情包、实况图下载到本地，避免链接过期。',
     autoDownloadNew: '新采集消息自动下载图片到本地',
     backfillBtn: '下载历史图片',
     autoDownloadForward: '新采集消息自动下载转发聊天记录资源到本地',
     forwardBackfillBtn: '下载转发聊天记录历史资源',
-    forwardMediaHint: '包含原图、表情包、实况图封面、分享卡封面，以及原视频和实况图小视频。',
-    forwardBackfillRunning: (done, total) => '处理中: ' + done + ' / ' + total,
-    backfillRunning: (done, total) => '下载中: ' + done + ' / ' + total,
-    backfillDone: (ok, fail) => '完成：成功 ' + ok + '，失败 ' + fail,
+    forwardMediaHint: '含原图、表情包、实况图封面、分享卡封面和视频。',
+    forwardBackfillRunning: (done, total) => '处理中：已完成 ' + done + ' / ' + total + ' 条',
+    backfillRunning: (done, total) => '下载中：已完成 ' + done + ' / ' + total,
+    backfillDone: (ok, exists, fail, skipped) => '完成：新增保存 ' + ok + ' 个，本地已有 ' + exists + ' 个'
+      + (fail ? '，失败 ' + fail + ' 个' : '')
+      + (skipped ? '，跳过 ' + skipped + ' 条（此前已确认无法下载）' : ''),
+    forwardBackfillDone: (done, fresh, old, fail) => '完成：共处理转发记录 ' + done + ' 条，'
+      + (fresh ? '本次新增保存资源 ' + fresh + ' 个' : '本次无新增文件')
+      + (old ? '，另有 ' + old + ' 个资源此前已保存' : '')
+      + (fail ? '，' + fail + ' 个视频下载失败' : ''),
+    queueTitle: '正在排队',
+    queueBody: (wanted, busy) => busy + '正在运行，' + wanted + '先排队，等它跑完再点一次。',
+    queueSomeJob: '另一个任务',
+    queueCollapse: '收起',
     videoBackfillBtn: '下载历史视频',
-    livePhotoHint: '实况图的视频也使用「下载历史视频」一起下载。',
-    videoBackfillRunning: (ok, fail, skip, total) => `下载中: 成功 ${ok}，失败 ${fail}，跳过 ${skip} / ${total}`,
-    videoBackfillDone: (ok, fail, skip) => `完成：成功 ${ok}，失败 ${fail}，跳过 ${skip}`,
+    livePhotoHint: '实况图视频用「下载历史视频」一起下。',
+    videoBackfillRunning: (ok, fail, skip, total) => `下载中：新增保存 ${ok} 个，失败 ${fail} 个，本地已有 ${skip} 个，共 ${total} 个`,
+    videoBackfillDone: (ok, fail, skip) => `完成：新增保存 ${ok} 个，失败 ${fail} 个，本地已有 ${skip} 个`,
     videoPendingTxt: (n) => `（待下载 ${n} 条）`,
+    videoPendingCalc: '（正在统计…）',
     importCookie: '导入 Cookie',
     importBtn: '导入',
     cookiePlaceholder: '粘贴 Cookie（JSON 数组 或 key=value; 格式）...',
-    cookieHintHtml: '<ol><li>在浏览器中打开 <code>douyin.com</code> 并确保<b>已登录</b></li><li>按 <code>F12</code> 打开开发者工具 → <b>Application</b>（应用）标签</li><li>左侧展开 <b>Cookies</b> → <code>https://www.douyin.com</code></li><li>在 Cookie 表格空白处右键 → <b>Copy all cookies</b></li><li>也可在 Console 中执行 <code>document.cookie</code> 并复制结果</li></ol><div style="margin-top:4px">⚠️ 必须包含 <code>sessionid</code>，否则导入无效。</div>',
+    cookieHintHtml: '<ol><li>浏览器打开 <code>douyin.com</code> 并确认<b>已登录</b></li><li>按 <code>F12</code> → <b>Application</b> → <b>Cookies</b> → <code>https://www.douyin.com</code></li><li>表格空白处右键 → <b>Copy all cookies</b>，粘贴到上面</li></ol><div style="margin-top:4px">⚠️ 必须包含 <code>sessionid</code>。</div>',
     cookieImportSuccess: (n) => '成功导入 ' + n + ' 个 Cookie，登录状态已更新',
     cookieImportFailed: '导入失败',
     loginFailed: '登录失败',
@@ -3497,13 +3586,13 @@ const T = {
     apShadow0: '无阴影', apShadow1: '轻', apShadow2: '中', apShadow3: '重',
     apFontPreviewText: '抖音聊天记录 Aa Bb 123',
     apResetOne: '恢复默认',
-    apSaved: '外观已保存，所有人都会看到这套样式。',
+    apSaved: '外观已保存。',
     apSaveFailed: '保存失败，请稍后重试。',
     apDirty: '有未保存的修改，记得点「保存外观」。',
     apWarnings: (n) => `已保存，但有 ${n} 项取值不合法，已自动用默认值代替。`,
     apImported: '配置已导入并保存。',
     apImportFailed: '导入失败：文件不是有效的配置文件。',
-    apConfirmReset: '恢复默认外观会把字体和尺寸全部还原成出厂设置，确定继续吗？',
+    apConfirmReset: '会把字体和尺寸全部还原成默认，确定继续吗？',
     apConfirmResetTitle: '恢复默认外观',
     apConfirmResetOk: '恢复默认',
     apLoading: '正在加载外观设置…',
@@ -3511,8 +3600,8 @@ const T = {
     apLocalFontGroup: '本机字体',
     apSavedFont: '已保存的字体',
     apReading: '正在读取本机字体…',
-    apLocalFontsUnsupported: '当前浏览器不支持读取本机字体（Chrome / Edge 可用），可以先用内置字体。',
-    apLocalFontsDenied: '没有读到本机字体：可能取消了授权。可以先用内置字体。',
+    apLocalFontsUnsupported: '当前浏览器读不到本机字体（Chrome / Edge 可用）。',
+    apLocalFontsDenied: '没读到本机字体，可能取消了授权。',
     apLocalFontsFound: (n) => `已读取 ${n} 个本机字体，可在字体下拉框里选。`,
 
     /* 日志页 */
@@ -3522,37 +3611,40 @@ const T = {
     logsKindServer: '后端服务',
     logsKindRestart: '重启过程',
     logsKindPublic: '公网挂载',
-    logsNoteServer: '后端服务输出（config/logs/server.log），采集与更新的过程都写在这里。',
-    logsNoteRestart: '重启过程记录（config/logs/restart.log）：等旧服务退出、端口释放、新服务是否起来。',
-    logsNotePublic: '公网挂载记录（config/logs/cloudflared.log）：首次下载 cloudflared、等你在浏览器里授权、建隧道、连上 Cloudflare 边缘的过程都写在这里；域名打不开时先看这份。时间按本机时间显示。cloudflared 提示版本过旧时，到「设置 → 公网访问」点「更新 cloudflared」。',
+    logsKindMedia: '媒体与转写',
+    logsNoteMedia: '语音转写、图片和视频下载的过程记录（config/logs/media.log）。',
+    logsEmptyMedia: '还没有这份日志，用过「语音转写补充」或「下载历史图片 / 视频」后才有。',
+    logsNoteServer: '后端服务输出（config/logs/server.log）。',
+    logsNoteRestart: '重启过程记录（config/logs/restart.log）。',
+    logsNotePublic: '公网挂载记录（config/logs/cloudflared.log），域名打不开时先看这份。',
     logsRefresh: '刷新',
     logsAutoRefresh: '自动刷新（每 3 秒）',
     logsOpenFolder: '打开日志文件夹',
     logsOpenFolderDone: (path) => `已打开 ${path} 文件夹`,
     logsOpenFolderFailed: (why) => `打不开文件管理器：${why}`,
-    logsEmptyServer: '还没有 config/logs/server.log：服务运行后才会写这份日志。',
-    logsEmptyRestart: '还没有 config/logs/restart.log：面板自动重启服务时才会写这份日志。',
-    logsEmptyPublic: '还没有 config/logs/cloudflared.log：在「设置 → 公网访问」点一次「挂载到公网」后才会有这份日志。',
+    logsEmptyServer: '还没有这份日志，服务运行后才有。',
+    logsEmptyRestart: '还没有这份日志，面板重启服务时才有。',
+    logsEmptyPublic: '还没有这份日志，点过「挂载到公网」后才有。',
     logsMeta: (size, time) => `${size} · 更新于 ${time}`,
     logsLoadFailed: '读不到这份日志，请点「刷新」重试。',
     logsRestart: '重启服务',
     logsRestartConfirmTitle: '确认重启服务',
-    logsRestartConfirm: '顺序：停后端 → 重新构建前端（npm run build）→ 再启动。构建期间服务是断的（几十秒到几分钟），完成后本页自动刷新。正在运行的任务会被中断。',
+    logsRestartConfirm: '会停服务、重新构建前端再启动，期间服务中断，正在运行的任务会被中断。确定继续吗？',
     logsRestartConfirmOk: '重启',
     logsRestartPending: (s) => `正在重启：停服务 → 构建前端 → 启动，页面会自己刷新…（已等 ${s} 秒）`,
-    logsRestartStuck: '服务好像没有停下来（还连得上），这次重启可能没开始。可以查看 config/logs/restart.log，或手动重启一次服务。',
-    logsRestartTimeout: '服务一直没回来。请看 config/logs/restart.log（重启过程与构建报错）和 config/logs/server.log（新服务输出），或手动运行 start.ps1 / start.sh。',
-    logsRestartDone: '服务已重启完成（前端也是最新构建的）。',
+    logsRestartStuck: '服务好像没停下来，这次重启可能没开始，请手动重启一次。',
+    logsRestartTimeout: '服务一直没回来，请看 restart.log 和 server.log，或手动运行 start.ps1 / start.sh。',
+    logsRestartDone: '服务已重启完成。',
     logsRestartFailed: (why) => `没能开始重启：${why}`,
     logsRestartImportFailed: (why) => `新代码没通过启动自检，服务没有停：${why}`,
-    logsRestartDevMode: '当前是开发模式（uvicorn --reload），重启交给它自己：改完 Python 代码保存即生效，前端改动请手动跑一次 npm run build。',
+    logsRestartDevMode: '开发模式下 Python 改动保存即生效，前端改动请手动跑一次 npm run build。',
     logsStop: '停止程序',
     logsStopConfirmTitle: '确认停止程序',
-    logsStopConfirm: '停止后服务退出、8000 端口释放，正在运行的任务会中断。日志会保存，重新双击「启动服务（双击）.bat」即可再次打开。',
+    logsStopConfirm: '停止后服务退出，正在运行的任务会中断。确定吗？',
     logsStopConfirmOk: '停止服务',
-    logsStopDone: '服务已停止，端口已释放。要重新启动：双击项目根目录的「启动服务（双击）.bat」（macOS / Linux 用 ./start.sh）。',
+    logsStopDone: '服务已停止。重新启动请双击「启动服务（双击）.bat」（macOS / Linux 用 ./start.sh）。',
     logsStopFailed: (why) => `停止失败：${why}`,
-    logsStopDevMode: '当前是开发模式（uvicorn --reload），停掉它父进程会立刻再拉起来一个，所以这里不给停 —— 请在运行它的窗口里按 Ctrl+C。',
+    logsStopDevMode: '开发模式下这里不能停，请在运行它的窗口按 Ctrl+C。',
 
     /* 关于页 */
     navAbout: '关于',
@@ -3566,8 +3658,8 @@ const T = {
     aboutLicenseLabel: '许可',
     aboutRepoAce: 'AceovoeL/DouKeep-douyin-chat-export',
     aboutRepoTeam: 'TeamBreakerr/douyin-chat-export',
-    aboutRepoAceNote: '本项目的仓库，更新与问题反馈都在这里。',
-    aboutRepoTeamNote: '原始项目仓库，本项目的功能都基于它。',
+    aboutRepoAceNote: '本项目仓库，更新与反馈在这里。',
+    aboutRepoTeamNote: '原始项目仓库。',
     aboutVersionTitle: '版本与更新',
     aboutVersionAvailable: '可用',
     aboutCheckBtn: '检查更新',
@@ -3583,23 +3675,23 @@ const T = {
     aboutUpdateConfirmTitle: '发现新版本',
     aboutUpdateDetailTitle: '各版本更新内容',
     aboutReleaseEmpty: '这一版没有填写更新说明。',
-    aboutUpdateStepsNote: '依次执行：下载代码包 → 装 Python 依赖 → 构建前端，然后自动重启后端服务。data、config、venv 和前端依赖不会被覆盖。',
-    aboutUpdateAutoRestart: '更新完成后自动重启服务（推荐；取消勾选则需自己重启）',
+    aboutUpdateStepsNote: '会依次下载代码包、装 Python 依赖、构建前端并重启服务。data、config、venv 不受影响。',
+    aboutUpdateAutoRestart: '更新后自动重启服务（推荐）',
     aboutUpdateRestarting: '更新完成，正在自动重启服务…',
     aboutUpdateRestartWait: (s) => `服务正在重启，页面会自己刷新…（已等 ${s} 秒）`,
     aboutUpdateRestartDone: (v) => `已更新到 v${v}，服务已自动重启完成。`,
-    aboutUpdateRestartTimeout: '服务还没起来：请看 config/logs/restart.log 与 config/logs/server.log，或手动重启一次后端服务。',
+    aboutUpdateRestartTimeout: '服务还没起来，请看 restart.log 与 server.log。',
     aboutUpdateStale: (v) => `服务已经恢复，但版本还是 v${v}：这次没能自动重启，请手动重启一次。`,
     aboutUpdateLater: '稍后再说',
     aboutUpdateNow: '立即更新',
     aboutUpdateCancel: '取消更新',
     aboutUpdateForce: '仍然更新',
-    aboutUpdateDirty: '工作区有未提交的改动，已停止更新，没有覆盖你的文件。确认要继续可以点「仍然更新」。',
+    aboutUpdateDirty: '工作区有未提交的改动，已停止更新。要继续请点「仍然更新」。',
     dirty: '待确认',
     aboutTokenTitle: '私有仓库凭据',
     aboutTokenNotSet: '未设置',
     aboutTokenSet: '已设置',
-    aboutTokenWhy: '私有仓库需要只读 Token 才能检测更新。它只存在本机 config/github_token，任何接口都不会返回它。',
+    aboutTokenWhy: '私有仓库需要只读 Token，只保存在本机 config/github_token。',
     aboutTokenPlaceholder: 'github_pat_… 或 ghp_…',
     aboutTokenReplace: '粘贴新 Token 可替换现有凭据',
     aboutTokenSave: '保存并验证',
@@ -3615,7 +3707,7 @@ const T = {
     aboutTokenStep2: 'Repository access 选 Only select repositories，只勾选本项目的仓库',
     aboutTokenStep3: 'Permissions → Repository permissions：Contents 设为 Read-only（Metadata 会自动变成 Read-only）',
     aboutTokenStep4: '生成后复制粘贴到上面保存；Token 只在保存时校验一次',
-    aboutTokenClassic: '也可以用经典 Token（Tokens (classic)），只勾 repo 一项即可。',
+    aboutTokenClassic: '也可以用经典 Token（classic），只勾 repo。',
     aboutUpdateRunning: (cur, latest) => `正在更新 ${cur} → ${latest}…`,
     aboutUpdateRunningAuto: (cur, latest) => `定时自动更新正在进行：${cur} → ${latest}（装完会自动重启服务）`,
     aboutUpdateDone: (v) => `已更新到 ${v}，重启后端服务后生效。`,
@@ -3629,7 +3721,7 @@ const T = {
     /* 环境检测 */
     envCheckTitle: '环境检测',
     envCheckBtn: '环境检测',
-    envCheckDesc: '检查 Python、Node.js、npm、ffmpeg、Playwright 浏览器内核等运行条件，只读判断，不改动系统。',
+    envCheckDesc: '检查 Python、Node.js、ffmpeg、Playwright 等运行条件，只读判断。',
     envCheckHint: '重新检查本机运行条件。',
     envCheckSub: '检查运行本项目需要的外部条件。',
     envCheckRunning: '检测中…',
@@ -3643,22 +3735,22 @@ const T = {
     envCheckTime: (t) => `检测时间 ${t}`,
     /* 资源包（文字式表情的图片） */
     packTitle: '资源包',
-    packWhat: '下载后，聊天查看器里的文字表情（例如 [憨笑]）会显示成图片；图片来自抖音官方，不下就一直按文字显示。',
-    packAsk: '是否现在下载？只下一次，之后也能从「关于」页补下。',
+    packWhat: '下载后，聊天查看器里的文字表情会显示成图片。',
+    packAsk: '现在下载？之后也能从「关于」页补下。',
     packDownload: '下载资源包',
     packLater: '以后再说',
     packClose: '完成',
     packHide: '关闭',
     packStop: '停止下载',
     packPreparing: '准备中…',
-    packDownloading: (done, total) => `正在下载 ${done}/${total}，关闭这个窗口下载也会继续。`,
+    packDownloading: (done, total) => `正在下载 ${done}/${total}，关闭窗口会继续。`,
     packDone: (n) => `已装好 ${n} 项。`,
     packStopped: (done, total) => `已停止（${done}/${total}）。`,
     packFailed: (n) => `有 ${n} 项没下成功。`,
     packFailedNames: (names) => `没下下来的是：${names.join('、')}`,
     packError: (why) => `下载失败：${why}`,
     packInstalled: (done, total) => `已安装 ${done}/${total}。`,
-    packMissing: (done, total) => `本机没有（${done}/${total}），消息里的表情先按文字显示。`,
+    packMissing: (done, total) => `本机没有（${done}/${total}），表情先按文字显示。`,
     packUnavailable: '读不到资源包清单（assets/emoji_manifest.json）。',
     envCheckSourcePs: 'PowerShell 检测器',
     envCheckSourcePy: '后端检测',
@@ -3674,15 +3766,15 @@ const T = {
     updateDoneTitle: '更新完成',
     updateDoneAlertTitle: '更新完成',
     updateDoneDetailTitle: '更新内容',
-    updateDoneTimerNote: '2 分钟后自动收到右下角，点「×」才会消失',
-    updateDoneAutoIn: (s) => s + ' 后自动收到右下角',
+    updateDoneTimerNote: '2 分钟后自动收起',
+    updateDoneAutoIn: (s) => s + ' 后自动收起',
     updateDoneOk: '知道了',
     updateDoneTagAuto: '自动收起',
     updateDoneTagSeen: '已查看',
     aboutAutoCheckTitle: '定时自动检查更新',
-    aboutAutoCheckNote: '指定时间自动去远端比对版本。服务未运行时错过的那次不补跑。',
+    aboutAutoCheckNote: '到点自动比对远端版本，服务没运行时错过的不补跑。',
     aboutAutoCheckAutoUpdate: '发现新版本时自动更新',
-    aboutAutoCheckAutoNote: '打开后，检查到新版本会自动下载安装并重启服务。有采集、语音转写、下载任务在运行时只发通知；被替换的旧代码文件会先备份一份。',
+    aboutAutoCheckAutoNote: '发现新版本会下载安装并重启服务。有任务在运行时只发通知。',
     aboutAutoCheckAutoInstant: '勾选后立即生效。',
     aboutAutoCheckAutoSaved: (on) => on ? '已保存：发现新版本时会自动更新。' : '已保存：不再自动更新，只发通知。',
     aboutAutoCheckAutoNeedApply: '设置还没读回来，请先点上面的「应用」保存一次。',
@@ -3773,11 +3865,11 @@ const T = {
     scanQr: 'Scan QR Login',
     cancel: 'Cancel',
     clearSession: 'Clear Session',
-    clickScreenshotHint: 'Click the screenshot to interact. Type below to input text.',
+    clickScreenshotHint: 'Click the screenshot to interact; type below and press Enter.',
     typeAndEnter: 'Type here and press Enter to send...',
     convListTitle: 'Conversations',
     refreshConvList: 'Refresh conversation list',
-    convListHint: 'Click "Refresh conversation list" to load all conversations, then check the ones you want below.',
+    convListHint: 'Refresh the conversation list, then check the ones you want.',
     scraperTitle: 'Scraper',
     incremental: 'Incremental',
     full: 'Full',
@@ -3803,7 +3895,7 @@ const T = {
     schedMonthdays: 'Days of month',
     schedTimes: 'Times',
     schedMinute: 'Minute',
-    schedMinuteHint: 'Every time above shares this minute.',
+    schedMinuteHint: 'All times share this minute.',
     schedMinuteOption: (m) => `${m} min`,
     schedMinutePick: 'Pick a minute',
     schedMinuteCustom: 'Custom…',
@@ -3832,30 +3924,30 @@ const T = {
     schedNeedMonthdays: 'Pick at least one day of the month',
     schedAdvanced: 'Advanced: write a cron expression (min hour day month weekday)',
     schedApplyCron: 'Apply expression',
-    schedCustomCron: 'This schedule is the custom expression from the advanced box.',
+    schedCustomCron: 'This schedule uses the custom expression.',
     schedSavedOff: 'Scheduled scraping is off.',
     exportTitle: 'Export / Import',
     exportBtn: 'Export',
     exportNeedConv: 'Pick at least one conversation (choose "Entire database" for everything)',
     download: 'Download',
     txtFormat: 'Plain text TXT (nickname + message only)',
-    txtExportHint: 'Nicknames and text only, no links; a run of messages from one person carries the nickname only on the first line.',
+    txtExportHint: 'Nicknames and text only, no links; a run of messages carries the nickname once.',
     nameStyleLabel: 'Nicknames:',
     nameStyleFull: 'Keep as is',
     nameStyleNumber: 'Replace with numbers',
     nameStyleLetter: 'Replace with letters',
     htmlFormat: 'Single-file HTML (opens in browser)',
     databaseFormat: 'Entire database (SQLite, importable)',
-    databaseExportHint: 'The full export is a SQLite file that can be imported here to replace the database.',
+    databaseExportHint: 'A SQLite file that can be imported here to replace the database.',
     databaseImportTitle: 'Replace database by import',
-    databaseImportDesc: 'Choose a SQLite file exported earlier. Import replaces the current database and keeps an automatic backup of the old one.',
+    databaseImportDesc: 'Choose a SQLite file exported earlier. Import replaces the current database and backs it up first.',
     databaseChooseFile: 'Choose SQLite file',
     databaseNoFile: 'No file selected',
     databaseImportBtn: 'Import and replace database',
     databaseImportEmpty: 'Choose a SQLite database file first',
     databaseImportRunning: 'Importing database, please wait...',
     databaseImportSuccess: 'Database imported. Refresh the conversation list.',
-    confirmDatabaseImport: 'Import will replace the current database and keep an automatic backup first. Continue?',
+    confirmDatabaseImport: 'Import replaces the current database (a backup is kept first). Continue?',
     passwordTitle: 'Password',
     passwordDesc: 'Set a password to protect the chat viewer and panel.',
     enterPassword: 'Enter password',
@@ -3876,24 +3968,24 @@ const T = {
     noPasswordSet: 'No password set (viewer is public)',
     passwordIsSet: 'Password is set',
     lanTitle: 'LAN access',
-    lanDesc: 'When on, other devices on the same network can open the panel and viewer at this machine\'s IP and port. Toggling it restarts the service automatically; the password and trusted devices apply right away.',
+    lanDesc: 'When on, other devices on the same network can open the panel and viewer at this machine\'s IP and port. Toggling it restarts the service automatically.',
     lanEnableLabel: 'Allow access from the LAN',
-    lanHostOff: 'Only this machine can connect right now (listening on 127.0.0.1).',
-    lanHostOn: 'Access from the LAN is allowed (listening on 0.0.0.0). The addresses below work on this network.',
+    lanHostOff: 'Only this machine can connect right now.',
+    lanHostOn: 'LAN access is allowed; the addresses below work on this network.',
     lanHostPendingOn: (h) => `Restarting the service to allow LAN access (listening on ${h})…`,
     lanHostPendingOff: (h) => `Restarting the service to allow this machine only (listening on ${h})…`,
     lanPwLabel: 'Ask for an access password',
     lanPwHint: 'With no password, any device on the LAN can access it.',
     lanPwPlaceholder: 'Access password',
-    lanPwNoteEmpty: 'No access password right now: any device on the LAN can access it.',
-    lanPwSet: 'Access password saved. A device on the LAN is asked once, then remembered.',
+    lanPwNoteEmpty: 'No access password right now.',
+    lanPwSet: 'Access password saved; a LAN device is asked once.',
     lanPwChangeTitle: 'Replace the access password?',
     lanPwChangeOk: 'Replace',
     lanPwChangeHint: (n) => n
-      ? `Replacing the password signs out all ${n} device(s) (LAN and public alike): they will have to enter the new password. Replace it?`
-      : 'Replacing the password signs out every device (LAN and public alike): they will all have to enter the new password. Replace it?',
+      ? `Replacing the password signs out ${n} device(s): they must enter the new password. Continue?`
+      : 'Replacing the password signs out every device. Continue?',
     lanPwSavedLoggedOut: (n) => `Access password replaced: ${n} device(s) were signed out and must enter the new password.`,
-    lanPwCleared: 'Access password removed: any device on the LAN can access it.',
+    lanPwCleared: 'Access password removed; any device on the LAN can access it.',
     lanPwNeedValue: 'Type an access password first.',
     lanPwRequired: 'The access password is on — set one to continue.',
     lanAddressesTitle: 'LAN addresses',
@@ -3901,43 +3993,43 @@ const T = {
     lanAddrViewer: 'Chat viewer',
     lanDevicesTitle: 'Trusted devices',
     lanForgetAll: 'Forget all',
-    lanDevicesEmpty: 'No device has passed the access password yet. A LAN device appears here after its first unlock.',
+    lanDevicesEmpty: 'No device has passed the access password yet.',
     lanDevicesCount: (n) => `${n} device(s)`,
     lanDeviceCurrent: 'this device',
     lanDeviceTrustedAt: (t) => `first seen ${t}`,
     lanForget: 'Forget',
     lanForgetConfirmTitle: 'Forget this device',
     lanForgetConfirmOk: 'Forget',
-    lanForgetHint: (name) => `Forget "${name}"? It will be asked for the access password again.`,
-    lanForgetAllConfirm: (n) => `Forget all ${n} device(s)? They will all be asked for the access password again.`,
-    lanForgotten: 'Forgotten. That device will be asked for the access password again.',
-    lanForgetBothHint: (name) => `"${name}" appears in both the access-password and panel-password lists: both entries will be removed together, and the device will be asked for both passwords again. Continue?`,
+    lanForgetHint: (name) => `Forget "${name}"? It will be asked for the password again.`,
+    lanForgetAllConfirm: (n) => `Forget all ${n} device(s)?`,
+    lanForgotten: 'Forgotten; that device will be asked for the password again.',
+    lanForgetBothHint: (name) => `"${name}" is in both lists and will be removed from both. Continue?`,
     lanForgetBothTitle: 'Remove from both lists',
     lanForgetBothOk: 'Remove both',
-    lanForgottenBoth: 'Both entries for that device have been forgotten.',
+    lanForgottenBoth: 'Both entries are forgotten.',
     panelGuardTitle: 'Login protection',
     panelDevicesTitle: 'Trusted devices',
-    panelDevicesHint: 'These devices entered the correct panel password and are signed in. Forgetting one signs it out immediately.',
+    panelDevicesHint: 'These devices are signed in to the panel and viewer; forgetting one signs it out.',
     panelPendingTitle: 'Needs manual confirmation',
-    panelPendingHint: 'These devices entered the wrong panel password too many times and are paused. Confirm and release one to let it try again.',
+    panelPendingHint: 'These devices were paused after wrong passwords; release one to let it try again.',
     loginLockedWait: (when) => `Too many failed attempts. Login is locked until about ${when}.`,
     loginDevicePaused: 'This device is paused after too many wrong passwords. Release it on the host machine.',
     lanForgetAllDone: (n) => `Forgot ${n} device(s).`,
     lanNoDevicesYet: 'No trusted devices yet.',
     lanGuardTitle: 'Login protection',
     lanGuardCounting: (n, limit) => `${n} wrong access password(s) so far. ${limit} in a row locks the login.`,
-    lanGuardLocked: (when) => `The login is locked: someone kept entering the wrong access password. It opens again around ${when}.`,
+    lanGuardLocked: (when) => `Login locked after repeated wrong passwords; it opens around ${when}.`,
     lanGuardClear: 'Unlock now',
     lanGuardClearTitle: 'Unlock and clear now',
     lanGuardClearOk: 'Unlock',
-    lanGuardClearHint: (n) => `The counter is at ${n}. Clearing it lets everyone try a password again right away.`,
+    lanGuardClearHint: (n) => `${n} wrong attempts recorded; clearing lets everyone try again.`,
     lanGuardCleared: 'Counter cleared and unlocked.',
     lanGuardDevicesCount: (n) => `${n} device(s) with a wrong password`,
     lanGuardDeviceMeta: (n, when) => `${n} wrong attempt(s) · last at ${when}`,
     lanGuardFirstAt: (when) => `first at ${when}`,
     lanGuardDevicesEmpty: 'No device has entered a wrong password yet.',
     lanPendingTitle: 'Needs manual confirmation',
-    lanPendingHint: 'These devices kept entering the wrong access password and have been paused: confirm they are yours, then click Release so the device can try again.',
+    lanPendingHint: 'These devices were paused after wrong passwords; release one to let it try again.',
     lanPendingEmpty: 'No device needs manual confirmation.',
     lanPendingCount: (n) => `${n} device(s) waiting`,
     lanPendingAt: (t) => `paused at ${t}`,
@@ -3948,23 +4040,23 @@ const T = {
     lanPendingReleaseOk: 'Release',
     lanPendingReleaseAllTitle: 'Release all paused devices',
     lanPendingReleaseAllOk: 'Release all',
-    lanPendingReleaseHint: (name) => `Release "${name}"? That device can enter the access password again.`,
-    lanPendingReleaseAllConfirm: (n) => `Release all ${n} device(s)? They can all try the access password again.`,
-    lanPendingReleased: 'Released. That device can enter the access password again.',
+    lanPendingReleaseHint: (name) => `Release "${name}"? It can try the password again.`,
+    lanPendingReleaseAllConfirm: (n) => `Release all ${n} device(s)?`,
+    lanPendingReleased: 'Released; it can try the password again.',
     lanPendingReleasedAll: (n) => `Released ${n} device(s).`,
     lanPendingEmptyStatus: 'No device needs manual confirmation.',
     lanRestartWait: (s) => `Restarting the service to apply this; the page refreshes itself… (${s}s so far)`,
-    lanRestartTimeout: 'The service did not come back. Check the restart log on the Logs page, or restart it by hand (start.ps1 / start.sh).',
+    lanRestartTimeout: 'The service did not come back. Check the Logs page or restart it by hand.',
     lanOffClosesPublicTitle: 'Turn off LAN access',
     lanOffClosesPublicOk: 'Turn off',
-    lanOffClosesPublic: 'Public access rides on LAN access, so turning it off also closes the public entry point. The domain is kept — turn LAN access back on and click “Mount to the internet” to bring it back.',
+    lanOffClosesPublic: 'Public access rides on LAN access, so it closes too. The domain is kept.',
     lanPublicClosed: 'Saved. Public access was turned off as well (the domain is kept).',
     pubTitle: 'Public access',
-    pubDesc: 'Open the panel and your chats from the internet through your own domain — no public IP, no router port forwarding.',
+    pubDesc: 'Open the panel and your chats from the internet through your own domain.',
     pubMountBtn: 'Mount to the internet',
     pubViewProgress: 'View progress',
     pubNeedLan: 'Turn on “Allow access from the LAN” above first.',
-    pubNeedPassword: 'Set an access password under LAN access first — the LAN access password is the public access password.',
+    pubNeedPassword: 'Set an access password under LAN access first; it doubles as the public one.',
     pubRestart: 'Restart tunnel',
     pubDisable: 'Turn off public access',
     pubRemoveBtn: 'Remove completely',
@@ -3981,22 +4073,22 @@ const T = {
     pubCopied: 'Copied',
     pubOpen: 'Open',
     pubModalTitle: 'Mount to the internet',
-    pubModalDesc: 'Enter a domain that is already hosted on Cloudflare (apex or subdomain). Once mounted, it opens this machine’s panel and chats from the internet. The first mount downloads a small program (~50 MB) and asks you to authorize once in the browser.',
+    pubModalDesc: 'Enter a domain already hosted on Cloudflare; it then opens the panel and chats from the internet. The first mount downloads cloudflared (~50 MB) and asks you to authorize once.',
     pubDomainLabel: 'Domain',
     pubDomainPlaceholder: 'e.g. chat.example.com',
     pubDomainHint: 'Just the domain — no http://, no slashes, no port.',
-    pubNoPasswordWarn: 'There is <b class="risk-strong">no access password</b> right now. Once mounted, <b class="risk-strong">anyone who knows this domain can open your panel and chats</b> (images, voice notes and transcripts included). Set one below first.',
+    pubNoPasswordWarn: 'There is <b class="risk-strong">no access password</b>: once mounted, <b class="risk-strong">anyone who knows this domain can open the panel and chats</b>. Set one below first.',
     pubPasswordPlaceholder: 'Access password (8+ characters)',
     pubPasswordSetBtn: 'Save',
     pubPasswordNeedValue: 'Type an access password first.',
     pubPasswordSaved: 'Access password saved.',
     pubRiskConfirmTitle: 'Mount without an access password?',
-    pubRiskConfirm: 'Keeping public access on with <b class="risk-strong">no access password</b> puts your chats <b class="risk-strong">on the open internet</b>: anyone who knows this domain can <b class="risk-strong">open the panel and the chat viewer</b> and see or download images, voice notes and transcripts. Mount it anyway?',
+    pubRiskConfirm: 'Mounting with <b class="risk-strong">no access password</b> puts the chats <b class="risk-strong">on the open internet</b>: anyone who knows this domain can <b class="risk-strong">open the panel and viewer</b>. Continue?',
     pubRiskConfirmOk: 'Continue without a password',
     pubClearPasswordTitle: 'Clear the access password?',
     pubClearPasswordOk: 'Clear the password',
-    pubClearPassword: 'Once the access password is cleared, <b class="risk-strong">no password is needed</b> from the outside (LAN and public alike): anyone who knows this domain can <b class="risk-strong">open the panel and the chat viewer</b> (images, voice notes and transcripts included). Public access will not be turned off. Clear it?',
-    pubWarnNoPassword: '<b class="risk-strong">No access password right now</b>: anyone who knows this domain can open the panel and your chats. Set one as soon as you can.',
+    pubClearPassword: 'Once cleared, <b class="risk-strong">no password is needed</b> from the outside: anyone who knows this domain can <b class="risk-strong">open the panel and viewer</b>. Clear it?',
+    pubWarnNoPassword: '<b class="risk-strong">No access password right now</b>: anyone who knows this domain can open the panel and chats.',
     pubStartBtn: 'Start',
     pubProgressTitle: 'Mounting to the internet…',
     pubStepBinary: 'Prepare the cloudflared program',
@@ -4008,37 +4100,37 @@ const T = {
     pubDownloadText: (pct, done, total) => `Downloading cloudflared… ${pct}% (${done} / ${total} MB)`,
     pubAuthHint: 'Pick your domain in the browser and click Authorize. No window popped up? Use the button below:',
     pubAuthBtn: 'Open the authorization page again',
-    pubAuthNote: 'This authorization is needed only once. If the browser complains that an existing instance is running with elevated privileges, choose No and open the link above instead.',
-    pubAuthNoteElevated: 'This authorization is needed only once. This service is running <b class="risk-strong">as administrator</b>, so the browser will most likely complain that an existing instance is running with elevated privileges — choose No and open the link above. Restarting the service without administrator rights stops that prompt.',
+    pubAuthNote: 'Authorized once, no need to repeat. Choose No if the browser mentions elevated privileges.',
+    pubAuthNoteElevated: 'Authorized once. The service runs <b class="risk-strong">as administrator</b>, so choose No when the browser mentions elevated privileges.',
     pubAuthUrlWaiting: '(fetching the authorization link…)',
     pubDone: (url) => `All done. ${url} now works.`,
     pubTimeout: 'No authorization after a long wait, so it was cancelled. Click Start again to retry.',
     pubErrorPrefix: 'Failed: ',
     pubDomainBad: 'That domain looks wrong — enter just the domain (e.g. chat.example.com).',
-    pubWarnDnsExists: 'This domain already has another DNS record, so nothing was overwritten. If the page says it cannot be reached, the record does not point to this machine — click “Point the DNS record here”.',
-    pubWarnVerify: 'The domain does not reach this machine yet: DNS may not have taken effect, or the record points elsewhere. Give it a few minutes and refresh; if it still fails, click “Point the DNS record here”.',
+    pubWarnDnsExists: 'This domain already has another DNS record, so nothing was overwritten. If it does not open, click “Point the DNS record here”.',
+    pubWarnVerify: 'The domain does not reach this machine yet; refresh in a few minutes or point the record here.',
     pubFixDnsBtn: 'Point the DNS record here',
     pubDnsFixed: 'The DNS record now points to this machine — wait a minute or two, then open the domain.',
     pubDnsNoDomain: 'No domain mounted yet — click “Mount to the internet” first.',
     pubDnsFixFailed: 'The DNS record could not be changed. You can try again; the last lines under Logs → Public tunnel say why.',
     pubDisableConfirmTitle: 'Turn off public access',
     pubDisableConfirmOk: 'Turn off',
-    pubDisableConfirm: 'The domain stops working and the tunnel process is stopped. The domain and the Cloudflare records are kept, so mounting again needs no retyping.',
+    pubDisableConfirm: 'The domain stops working and the tunnel stops. The domain and Cloudflare records are kept.',
     pubDisabled: 'Public access is off.',
     pubRemoveConfirmTitle: 'Remove public access completely',
     pubRemoveConfirmOk: 'Remove completely',
-    pubRemoveConfirm: 'This will: stop the tunnel, delete the tunnel on Cloudflare, and delete this domain’s DNS record. The Cloudflare authorization and the downloaded program are kept (no re-authorizing or re-downloading). Continue?',
+    pubRemoveConfirm: 'Stops the tunnel and deletes the Cloudflare tunnel and DNS record. The authorization and downloaded program are kept. Continue?',
     pubRemoved: 'Removed completely.',
-    pubRemoveDnsManual: 'The tunnel was deleted, but please delete that DNS record by hand on Cloudflare’s DNS page.',
+    pubRemoveDnsManual: 'The tunnel was deleted; please delete that DNS record on Cloudflare’s DNS page.',
     pubLogHint: 'Mount log (the same output as under Logs → Public tunnel):',
-    pubErrRoot: 'Cloudflare accepted the domain, but the DNS record could not be created (another record may already use that name).',
+    pubErrRoot: 'The DNS record could not be created; another record may use that name.',
     pubErrCreate: 'Could not create the tunnel. Please try again later.',
-    pubErrStart: 'The tunnel did not connect to Cloudflare. Please try again later (see the cloudflared log on the Logs page).',
+    pubErrStart: 'The tunnel did not connect to Cloudflare. Try again later.',
     pubErrAuth: 'The browser authorization never arrived. Click Start again to retry.',
-    pubErrAuthFailed: 'cloudflared exited on its own while authorizing — usually it cannot reach the Cloudflare API. See the raw output below, then click Start again once the network works.',
-    pubErrAuthDns: 'Your network resolves <b class="risk-strong">api.cloudflare.com to a wrong address</b> (not a Cloudflare server), so the cloud authorization can never complete — clicking Authorize again changes nothing. Set your DNS (on the PC or the router) to <b class="risk-strong">1.1.1.1</b> or <b class="risk-strong">223.5.5.5</b>, then mount again.',
+    pubErrAuthFailed: 'cloudflared exited while authorizing — usually it cannot reach the Cloudflare API. See the raw output below.',
+    pubErrAuthDns: 'Your network resolves <b class="risk-strong">api.cloudflare.com to a wrong address</b>, so authorization cannot complete. Set DNS to <b class="risk-strong">1.1.1.1</b> or <b class="risk-strong">223.5.5.5</b> and mount again.',
     pubErrorRaw: 'What cloudflared said:',
-    pubErrDownload: 'Downloading cloudflared failed (network dropped). What was downloaded is kept — retrying resumes.',
+    pubErrDownload: 'Download failed; what was downloaded is kept and retrying resumes.',
     pubErrUnknown: 'Something unexpected happened. Try again; if it keeps failing, check the server log.',
     pubCfUpdateBtn: 'Update cloudflared',
     pubCfUpdateView: 'View update progress',
@@ -4048,7 +4140,7 @@ const T = {
     pubCfUpdateCancelling: 'Cancelling…',
     pubCfUpdateDoneBtn: 'Done',
     pubCfUpdateProgressTitle: 'Updating cloudflared…',
-    pubCfUpdateProgressDesc: 'It asks GitHub for the latest version first and only downloads (about 50 MB) when there is a newer one. Downloading does not stop the tunnel. The tunnel disconnects briefly while the program is replaced and reconnects automatically. If this page becomes unreachable, it reconnects once the tunnel is back.',
+    pubCfUpdateProgressDesc: 'Asks GitHub for the latest version first and downloads only if newer (~50 MB). The tunnel disconnects briefly during replacement and reconnects automatically.',
     pubCfUpdateDoneTitle: 'cloudflared updated',
     pubCfUpdateFailedTitle: 'Update failed',
     pubCfUpdateStepDownload: 'Download the new version',
@@ -4065,8 +4157,8 @@ const T = {
     pubCfVersionNew: (cur, latest) => `cloudflared ${cur} (new version ${latest} available)`,
     pubCfChecking: 'Checking for a new version…',
     pubCfUpdateConfirm: (cur, latest) => latest
-      ? `A new version ${latest} is available (you have ${cur || 'an unknown version'}). Cloudflare's latest build will be downloaded and used to replace it — about 50 MB; the tunnel stops briefly while the program is replaced and reconnects automatically (if you are viewing this panel through the public domain, the page may disconnect briefly and reconnect). A new version that cannot start is rolled back. Continue?`
-      : `The latest version could not be confirmed (the network is down or GitHub did not answer), so the latest official build will be downloaded directly and verified (you have ${cur || 'an unknown version'}). About 50 MB; the tunnel stops briefly while the program is replaced, and a new version that cannot start is rolled back. Continue?`,
+      ? `A new version ${latest} is available (you have ${cur || 'an unknown version'}); Cloudflare's latest build will be downloaded and installed (~50 MB). The tunnel disconnects briefly and a build that cannot start is rolled back. Continue?`
+      : `The latest version could not be confirmed, so the latest official build will be downloaded (you have ${cur || 'an unknown version'}, ~50 MB). The tunnel disconnects briefly and a build that cannot start is rolled back. Continue?`,
     pubCfUpdateRunning: (pct, stage) => pct == null ? `Updating… (${stage})` : `Updating… ${pct}%`,
     pubCfUpdateDoneText: (from, to) => from && to ? `Updated: ${from} → ${to}` : `Updated to the latest version${to ? ' ' + to : ''}.`,
     pubCfUpdateTunnelRestarted: 'The tunnel reconnected to Cloudflare on the new version.',
@@ -4080,16 +4172,16 @@ const T = {
     pubCfUpdateCancelled: 'Update cancelled.',
     pubCfUpdateManualBtn: 'I already saved it',
     pubCfManualStopped: 'Download stopped',
-    pubCfManualHint: 'Download too slow? Fetch the file with your own downloader (IDM and the like), save it at the path below, then click “I already saved it”: the built-in download stops and this copy is installed.',
+    pubCfManualHint: 'Too slow? Fetch the file with your own downloader, save it at the path below, then click “I already saved it”.',
     pubCfManualMirror: 'Mirror link',
     pubCfManualOfficial: 'Official link',
     pubCfManualPath: 'Save it here',
     pubCfManualMissing: 'No file at that path.',
-    pubCfManualInvalid: 'The file you saved is not a runnable cloudflared (probably incomplete).',
+    pubCfManualInvalid: 'This file is not a runnable cloudflared (probably incomplete).',
     pubCfManualVersion: 'The version you saved does not match the latest one; nothing was installed.',
-    pubCfManualProgressDesc: 'Checking the file you saved and installing it. The tunnel disconnects briefly while the program is replaced and reconnects automatically.',
+    pubCfManualProgressDesc: 'Checking the file and installing it; the tunnel disconnects briefly.',
     lanSaved: 'Settings saved.',
-    lanDevMode: 'In dev mode (uvicorn --reload) the service is not restarted automatically — restart it once by hand to apply the listening address.',
+    lanDevMode: 'Dev mode does not restart automatically; restart it once by hand.',
     lanEnableFailed: 'Could not restart the service automatically. Please restart it once by hand (start.ps1 / start.sh).',
     notifyTitle: 'Notifications',
     notifyDesc: 'Push a notice to WeChat via Server酱 when scraping fails.',
@@ -4112,26 +4204,43 @@ const T = {
     confirmMultiExport: (n) => 'Export ' + n + ' conversations as a zip. Continue?',
     fullScrapeConfirmTitle: 'Confirm full scrape',
     fullScrapeConfirmOk: 'Continue scrape',
-    confirmFullScrape: 'Full scraping first deletes local messages for the target conversations, then writes back what Douyin currently provides. Douyin usually keeps about one year of history, so older local messages may be lost. Export a full database backup first.',
+    confirmFullScrape: 'Full scraping deletes local messages first, then writes back what Douyin provides. Douyin keeps about one year, so older history may be lost. Back up the database first.',
+    dlOk: 'Succeeded',
+    dlFail: 'Failed',
+    dlSkip: 'Skipped',
+    dlShow: 'Show details',
+    dlHide: 'Hide details',
+    dlMore: (shown, kept) => 'Showing the latest ' + shown + ' of ' + kept + ' entries.',
     mediaTitle: 'Media Download',
-    mediaDesc: 'Download images, emoji and live photos locally so they stay viewable after Douyin CDN URLs expire.',
+    mediaDesc: 'Download images, emoji and live photos locally so they stay viewable after CDN links expire.',
     autoDownloadNew: 'Auto-download images for newly scraped messages',
     backfillBtn: 'Backfill historical images',
     autoDownloadForward: 'Auto-download merged-forward attachments for newly scraped messages',
     forwardBackfillBtn: 'Backfill merged-forward attachments',
-    forwardMediaHint: 'Includes original images, emoji, live photo covers, share card covers, plus original videos and live photo clips.',
-    forwardBackfillRunning: (done, total) => 'Processing: ' + done + ' / ' + total,
-    backfillRunning: (done, total) => 'Downloading: ' + done + ' / ' + total,
-    backfillDone: (ok, fail) => 'Done: ' + ok + ' succeeded, ' + fail + ' failed',
+    forwardMediaHint: 'Includes original images, emoji, live photo covers, share card covers and videos.',
+    forwardBackfillRunning: (done, total) => 'Processing: ' + done + ' / ' + total + ' records completed',
+    backfillRunning: (done, total) => 'Downloading: ' + done + ' / ' + total + ' processed',
+    backfillDone: (ok, exists, fail, skipped) => 'Done: ' + ok + ' newly saved, ' + exists + ' already present locally'
+      + (fail ? ', ' + fail + ' failed' : '')
+      + (skipped ? ', ' + skipped + ' skipped (previously confirmed unavailable)' : ''),
+    forwardBackfillDone: (done, fresh, old, fail) => 'Done: ' + done + ' merged-forward records processed, '
+      + (fresh ? fresh + ' resources newly saved' : 'no new files in this run')
+      + (old ? ', ' + old + ' resources had been saved previously' : '')
+      + (fail ? ', ' + fail + ' videos failed to download' : ''),
+    queueTitle: 'Queued',
+    queueBody: (wanted, busy) => busy + ' is running, so ' + wanted + ' is queued. Try again when it finishes.',
+    queueSomeJob: 'Another job',
+    queueCollapse: 'Collapse',
     videoBackfillBtn: 'Backfill historical videos',
-    livePhotoHint: 'Live photo clips are downloaded with "Backfill historical videos" too.',
-    videoBackfillRunning: (ok, fail, skip, total) => `Downloading: ${ok} ok, ${fail} failed, ${skip} skipped / ${total}`,
-    videoBackfillDone: (ok, fail, skip) => `Done: ${ok} succeeded, ${fail} failed, ${skip} skipped`,
+    livePhotoHint: 'Live photo clips download with "Backfill historical videos".',
+    videoBackfillRunning: (ok, fail, skip, total) => `Downloading: ${ok} newly saved, ${fail} failed, ${skip} already present, ${total} total`,
+    videoBackfillDone: (ok, fail, skip) => `Done: ${ok} newly saved, ${fail} failed, ${skip} already present`,
     videoPendingTxt: (n) => `(${n} pending)`,
+    videoPendingCalc: '(counting...)',
     importCookie: 'Import Cookie',
     importBtn: 'Import',
     cookiePlaceholder: 'Paste cookies (JSON array or key=value; format)...',
-    cookieHintHtml: '<ol><li>Open <code>douyin.com</code> in your browser and make sure you are <b>logged in</b></li><li>Press <code>F12</code> to open DevTools → <b>Application</b> tab</li><li>Expand <b>Cookies</b> → <code>https://www.douyin.com</code> in the left panel</li><li>Right-click the cookie table → <b>Copy all cookies</b></li><li>Or run <code>document.cookie</code> in Console and copy the result</li></ol><div style="margin-top:4px">⚠️ Must include <code>sessionid</code> or the import will fail.</div>',
+    cookieHintHtml: '<ol><li>Open <code>douyin.com</code> and make sure you are <b>logged in</b></li><li>Press <code>F12</code> → <b>Application</b> → <b>Cookies</b> → <code>https://www.douyin.com</code></li><li>Right-click the table → <b>Copy all cookies</b> and paste above</li></ol><div style="margin-top:4px">⚠️ Must include <code>sessionid</code>.</div>',
     cookieImportSuccess: (n) => 'Successfully imported ' + n + ' cookies, login state updated',
     cookieImportFailed: 'Import failed',
     loginFailed: 'Login failed',
@@ -4177,13 +4286,13 @@ const T = {
     apShadow0: 'None', apShadow1: 'Light', apShadow2: 'Medium', apShadow3: 'Strong',
     apFontPreviewText: 'Douyin chat Aa Bb 123',
     apResetOne: 'Restore default',
-    apSaved: 'Appearance saved — everyone will see this style.',
+    apSaved: 'Appearance saved.',
     apSaveFailed: 'Save failed, please try again.',
     apDirty: 'You have unsaved changes — remember to hit "Save appearance".',
     apWarnings: (n) => `Saved, but ${n} value(s) were invalid and replaced with the default.`,
     apImported: 'Config imported and saved.',
     apImportFailed: 'Import failed: not a valid config file.',
-    apConfirmReset: 'Restoring defaults resets fonts and sizes to the factory values. Continue?',
+    apConfirmReset: 'Resets fonts and sizes to the defaults. Continue?',
     apConfirmResetTitle: 'Restore default appearance',
     apConfirmResetOk: 'Restore defaults',
     apLoading: 'Loading appearance settings…',
@@ -4191,8 +4300,8 @@ const T = {
     apLocalFontGroup: 'Local fonts',
     apSavedFont: 'Saved font',
     apReading: 'Reading local fonts…',
-    apLocalFontsUnsupported: 'This browser cannot list local fonts (Chrome / Edge can). Built-in fonts still work.',
-    apLocalFontsDenied: 'Could not read local fonts — permission may have been denied. Built-in fonts still work.',
+    apLocalFontsUnsupported: 'This browser cannot list local fonts (Chrome / Edge can).',
+    apLocalFontsDenied: 'Could not read local fonts; permission may have been denied.',
     apLocalFontsFound: (n) => `Loaded ${n} local fonts; pick one in the font dropdowns.`,
 
     /* Logs */
@@ -4202,37 +4311,40 @@ const T = {
     logsKindServer: 'Service',
     logsKindRestart: 'Restart',
     logsKindPublic: 'Public tunnel',
-    logsNoteServer: 'Backend service output (config/logs/server.log), including scraping and update runs.',
-    logsNoteRestart: 'Restart record (config/logs/restart.log): waiting for the old service, the port coming free, and whether the new service started.',
-    logsNotePublic: 'Public tunnel record (config/logs/cloudflared.log): the first cloudflared download, waiting for the browser authorization, creating the tunnel and connecting to the Cloudflare edge. Check this file first when the domain stops working. Times are shown in your local time. When cloudflared reports an outdated version, click “Update cloudflared” under Settings → Public access.',
+    logsKindMedia: 'Media & voice',
+    logsNoteMedia: 'Progress of voice backfill and image / video downloads (config/logs/media.log).',
+    logsEmptyMedia: 'Not created yet; it appears after a backfill or download.',
+    logsNoteServer: 'Backend service output (config/logs/server.log).',
+    logsNoteRestart: 'Restart record (config/logs/restart.log).',
+    logsNotePublic: 'Public tunnel record (config/logs/cloudflared.log). Check it first when the domain stops working.',
     logsRefresh: 'Refresh',
     logsAutoRefresh: 'Auto refresh (every 3s)',
     logsOpenFolder: 'Open log folder',
     logsOpenFolderDone: (path) => `Opened the ${path} folder`,
     logsOpenFolderFailed: (why) => `Could not open the file manager: ${why}`,
-    logsEmptyServer: 'No config/logs/server.log yet — the file is written once the service is running. If you just started it, wait a few seconds and press "Refresh".',
-    logsEmptyRestart: 'No config/logs/restart.log yet — the panel writes it when it restarts the service (a manual tools/restart_server.py run counts too).',
-    logsEmptyPublic: 'No config/logs/cloudflared.log yet — it appears after you click "Mount to the internet" under Settings → Public access.',
+    logsEmptyServer: 'Not created yet; the file is written once the service runs.',
+    logsEmptyRestart: 'Not created yet; the panel writes it when it restarts the service.',
+    logsEmptyPublic: 'Not created yet; it appears after “Mount to the internet”.',
     logsMeta: (size, time) => `${size} · updated ${time}`,
     logsLoadFailed: 'Could not read this log. Press "Refresh" to try again.',
     logsRestart: 'Restart the service',
     logsRestartConfirmTitle: 'Restart the service?',
-    logsRestartConfirm: 'Order: stop the backend → rebuild the frontend (npm run build) → start it again. The service is down while building (tens of seconds to a few minutes); this page refreshes itself when it is back. Running jobs are interrupted.',
+    logsRestartConfirm: 'Stops the service, rebuilds the frontend and starts again. Running jobs are interrupted. Continue?',
     logsRestartConfirmOk: 'Restart',
     logsRestartPending: (s) => `Restarting: stopping the service → rebuilding the frontend → starting it again; this page refreshes itself… (${s}s so far)`,
-    logsRestartStuck: 'The service does not seem to have stopped (it still answers), so this restart may never have started. Check config/logs/restart.log or restart the service by hand.',
-    logsRestartTimeout: 'The service never came back. Check config/logs/restart.log (restart steps and build errors) and config/logs/server.log (output of the new service), or run start.ps1 / start.sh by hand.',
-    logsRestartDone: 'The service has restarted (with a freshly built frontend).',
+    logsRestartStuck: 'The service does not seem to have stopped; this restart may not have started.',
+    logsRestartTimeout: 'The service never came back. Check restart.log and server.log, or run start.ps1 / start.sh.',
+    logsRestartDone: 'The service has restarted.',
     logsRestartFailed: (why) => `Could not start the restart: ${why}`,
     logsRestartImportFailed: (why) => `The new code failed the start-up self-check, so the service was left running: ${why}`,
-    logsRestartDevMode: 'The service runs in dev mode (uvicorn --reload), so it reloads itself: saving a Python file is enough, and frontend changes need a manual npm run build.',
+    logsRestartDevMode: 'Dev mode reloads Python changes itself; frontend changes need a manual npm run build.',
     logsStop: 'Stop the service',
     logsStopConfirmTitle: 'Stop the service?',
-    logsStopConfirm: 'The backend exits and port 8000 is released; running jobs are interrupted. Logs are kept. To start again, double-click 启动服务（双击）.bat in the project folder.',
+    logsStopConfirm: 'The service exits and running jobs are interrupted. Continue?',
     logsStopConfirmOk: 'Stop the service',
-    logsStopDone: 'The service has stopped and the port is free. To start it again, double-click 启动服务（双击）.bat in the project folder (on macOS / Linux run ./start.sh).',
+    logsStopDone: 'The service has stopped. To start again, double-click 启动服务（双击）.bat (on macOS / Linux run ./start.sh).',
     logsStopFailed: (why) => `Could not stop the service: ${why}`,
-    logsStopDevMode: 'The service runs in dev mode (uvicorn --reload): stopping it here would only make its parent start it again, so press Ctrl+C in the window that runs it.',
+    logsStopDevMode: 'In dev mode stopping here would only respawn it; press Ctrl+C in the window that runs it.',
 
     /* About */
     navAbout: 'About',
@@ -4247,7 +4359,7 @@ const T = {
     aboutRepoAce: 'AceovoeL/DouKeep-douyin-chat-export',
     aboutRepoTeam: 'TeamBreakerr/douyin-chat-export',
     aboutRepoAceNote: 'This project repository — updates and issue reports live here.',
-    aboutRepoTeamNote: 'The original project every feature here is based on.',
+    aboutRepoTeamNote: 'The original project.',
     aboutVersionTitle: 'Version & update',
     aboutVersionAvailable: 'available',
     aboutCheckBtn: 'Check for updates',
@@ -4263,23 +4375,23 @@ const T = {
     aboutUpdateConfirmTitle: 'New version available',
     aboutUpdateDetailTitle: 'What changed, per version',
     aboutReleaseEmpty: 'This release has no notes.',
-    aboutUpdateStepsNote: 'Runs in order: download the code archive, install Python dependencies, build the frontend, then restart the service. data, config, venv and frontend dependencies are left untouched.',
-    aboutUpdateAutoRestart: 'Restart the service automatically after updating (recommended; uncheck to restart it yourself)',
+    aboutUpdateStepsNote: 'Downloads the code, installs Python dependencies, builds the frontend and restarts. data, config and venv are untouched.',
+    aboutUpdateAutoRestart: 'Restart the service automatically (recommended)',
     aboutUpdateRestarting: 'Update finished — restarting the service automatically…',
     aboutUpdateRestartWait: (s) => `The service is restarting and the page will refresh itself… (${s}s so far)`,
     aboutUpdateRestartDone: (v) => `Updated to v${v}; the service restarted automatically.`,
-    aboutUpdateRestartTimeout: 'The service has not come back. Check config/logs/restart.log and config/logs/server.log, or restart the backend by hand.',
+    aboutUpdateRestartTimeout: 'The service has not come back. Check restart.log and server.log.',
     aboutUpdateStale: (v) => `The service is back but still on v${v}: the automatic restart did not take effect — please restart it once by hand.`,
     aboutUpdateLater: 'Later',
     aboutUpdateNow: 'Update now',
     aboutUpdateCancel: 'Cancel update',
     aboutUpdateForce: 'Update anyway',
-    aboutUpdateDirty: 'There are uncommitted changes, so the update stopped without touching your files. Hit "Update anyway" to continue.',
+    aboutUpdateDirty: 'Uncommitted changes were found, so the update stopped. Hit "Update anyway" to continue.',
     dirty: 'Needs confirm',
     aboutTokenTitle: 'Private repo credential',
     aboutTokenNotSet: 'Not set',
     aboutTokenSet: 'Configured',
-    aboutTokenWhy: 'A private repository needs a read-only token to check for updates. It is stored on this machine only (config/github_token) and is never returned by any API.',
+    aboutTokenWhy: 'A private repository needs a read-only token, stored only on this machine (config/github_token).',
     aboutTokenPlaceholder: 'github_pat_… or ghp_…',
     aboutTokenReplace: 'Paste a new token to replace the saved one',
     aboutTokenSave: 'Save & verify',
@@ -4295,7 +4407,7 @@ const T = {
     aboutTokenStep2: 'Under Repository access pick Only select repositories and select just this project repo',
     aboutTokenStep3: 'Permissions → Repository permissions: set Contents to Read-only (Metadata becomes Read-only automatically)',
     aboutTokenStep4: 'Copy the token and paste it above; it is verified once on save',
-    aboutTokenClassic: 'A classic token (Tokens (classic)) with only the repo scope also works.',
+    aboutTokenClassic: 'A classic token with only the repo scope also works.',
     aboutUpdateRunning: (cur, latest) => `Updating ${cur} → ${latest}…`,
     aboutUpdateRunningAuto: (cur, latest) => `Scheduled automatic update running: ${cur} → ${latest} (the service restarts when it finishes)`,
     aboutUpdateDone: (v) => `Updated to ${v}. Restart the backend service to apply.`,
@@ -4309,7 +4421,7 @@ const T = {
     /* Environment check */
     envCheckTitle: 'Environment check',
     envCheckBtn: 'Check environment',
-    envCheckDesc: 'Checks Python, Node.js, npm, ffmpeg, the Playwright browser and more. Read-only; nothing on your system is changed.',
+    envCheckDesc: 'Checks Python, Node.js, ffmpeg, Playwright and more. Read-only.',
     envCheckHint: 'Re-check the requirements on this machine.',
     envCheckSub: 'Checks the external requirements of this project.',
     envCheckRunning: 'Checking…',
@@ -4323,8 +4435,8 @@ const T = {
     envCheckTime: (t) => `Checked at ${t}`,
     /* Asset pack (images for the text-style emoji) */
     packTitle: 'Asset pack',
-    packWhat: 'Once downloaded, text-style emoji in the chat viewer (like [憨笑]) show as images; the images come from Douyin, and without the pack they stay as plain text.',
-    packAsk: 'Download it now? It only needs downloading once, and can also be fetched later from the About page.',
+    packWhat: 'Once downloaded, text-style emoji in the chat viewer show as images.',
+    packAsk: 'Download now? You can also fetch it later from the About page.',
     packDownload: 'Download asset pack',
     packLater: 'Not now',
     packClose: 'Done',
@@ -4338,7 +4450,7 @@ const T = {
     packFailedNames: (names) => `Failed: ${names.join(', ')}`,
     packError: (why) => `Download failed: ${why}`,
     packInstalled: (done, total) => `Installed ${done}/${total}.`,
-    packMissing: (done, total) => `Missing on this machine (${done}/${total}); emoji show as text until it is installed.`,
+    packMissing: (done, total) => `Missing on this machine (${done}/${total}); emoji show as text.`,
     packUnavailable: 'Cannot read the asset pack manifest (assets/emoji_manifest.json).',
     envCheckSourcePs: 'PowerShell checker',
     envCheckSourcePy: 'Backend checker',
@@ -4354,15 +4466,15 @@ const T = {
     updateDoneTitle: 'Update complete',
     updateDoneAlertTitle: 'Update complete',
     updateDoneDetailTitle: "What's new",
-    updateDoneTimerNote: 'Moves to the corner in 2 minutes and stays there until you close it',
-    updateDoneAutoIn: (s) => 'Moves to the corner in ' + s,
+    updateDoneTimerNote: 'Collapses after 2 minutes',
+    updateDoneAutoIn: (s) => 'Collapses in ' + s,
     updateDoneOk: 'Got it',
     updateDoneTagAuto: 'auto',
     updateDoneTagSeen: 'seen',
     aboutAutoCheckTitle: 'Scheduled update check',
-    aboutAutoCheckNote: 'Checks the remote repository at the chosen times. A time missed while the service was off is skipped.',
+    aboutAutoCheckNote: 'Compares versions at the chosen times; a run missed while the service was off is skipped.',
     aboutAutoCheckAutoUpdate: 'Install new versions automatically',
-    aboutAutoCheckAutoNote: 'When on, a newer version is downloaded, installed and the service restarts. If a scrape / transcription / download job is running, only a notification is sent. Replaced code files are backed up first.',
+    aboutAutoCheckAutoNote: 'New versions are downloaded, installed and the service restarts. Running jobs only trigger a notification.',
     aboutAutoCheckAutoInstant: 'takes effect immediately',
     aboutAutoCheckAutoSaved: (on) => on ? 'Saved: new versions will be installed automatically.' : 'Saved: notifications only, no automatic install.',
     aboutAutoCheckAutoNeedApply: 'settings are not loaded yet — hit Apply once first.',
@@ -4401,6 +4513,19 @@ function readStore(key, fallback = '') {
   } catch (e) {
     return fallback;
   }
+}
+
+/* 词典从后端下发（/panel/i18n.js）：改 common/i18n/ 下的词典文件后刷新页面即生效。
+   下面这份 T 只是兜底，词典里没有的键才用它。 */
+if (window.__PANEL_I18N__) {
+  ['zh', 'en'].forEach(function (langKey) {
+    const incoming = window.__PANEL_I18N__[langKey];
+    if (!incoming) return;
+    T[langKey] = T[langKey] || {};
+    Object.keys(incoming).forEach(function (key) {
+      if (typeof incoming[key] === 'string') T[langKey][key] = incoming[key];
+    });
+  });
 }
 
 function t(key, ...args) {
@@ -4535,7 +4660,17 @@ async function loadStatus() {
     const se = document.getElementById('scrapeStatus');
     setStatusEl(se, paused ? 'paused' : (voiceJob ? 'idle' : ss.status));
     document.getElementById('scrapeBtn').disabled = ss.status === 'running';
-    document.getElementById('voiceBackfillBtn').disabled = ss.status === 'running';
+    // 同一时间只跑一个长任务：任何一个在跑，这几个开始按钮一起灰掉；跑着的那一个
+    // 露出自己的「停止」。后端也只放行一个，被拦下的会弹「正在排队」。
+    const mediaJobs = d.media_jobs || {};
+    const anyLongJob = ss.status === 'running' || mediaJobs.refresh === 'running'
+      || mediaJobs.images === 'running' || mediaJobs.forward === 'running'
+      || mediaJobs.videos === 'running';
+    syncJobButtons('scrape', anyLongJob, false);
+    syncJobButtons('voiceBackfill', anyLongJob, ss.status === 'running' && voiceJob);
+    syncJobButtons('backfill', anyLongJob, mediaJobs.images === 'running');
+    syncJobButtons('forwardMediaBackfill', anyLongJob, mediaJobs.forward === 'running');
+    syncJobButtons('videoBackfill', anyLongJob, mediaJobs.videos === 'running');
     document.getElementById('stopBtn').style.display = ss.status === 'running' ? '' : 'none';
     let timeStr = '';
     if (ss.started_at) timeStr += t('startedAt') + new Date(ss.started_at * 1000).toLocaleString();
@@ -5048,6 +5183,10 @@ async function refreshConvs() {
   document.getElementById('refreshConvsBtn').disabled = true;
   try {
     const r = await fetch('/panel/api/conversations/refresh', { method: 'POST' });
+    if (await handleQueueResponse(r)) {     // 有别的长任务在跑：弹窗排队，不启动
+      document.getElementById('refreshConvsBtn').disabled = false;
+      return;
+    }
     if (!r.ok) {
       const d = await r.json().catch(() => ({}));
       showRefreshError(d.error || t('refreshFailed'));
@@ -5131,24 +5270,24 @@ async function startScrape() {
   if (!incremental && !(await openConfirmModal('confirmFullScrape'))) {
     return;
   }
-  document.getElementById('scrapeBtn').disabled = true;
-  await fetch('/panel/api/scrape', {
+  const r = await fetch('/panel/api/scrape', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({ incremental, conversations }),
   });
+  if (await handleQueueResponse(r)) return;      // 有别的长任务在跑：弹窗排队，不启动
+  document.getElementById('scrapeBtn').disabled = true;
   loadStatus();
 }
 
 async function startVoiceBackfill() {
   const conversations = [...selectedMap.scraper];
-  voiceBackfillActive = true;
-  document.getElementById('voiceBackfillBtn').disabled = true;
   const r = await fetch('/panel/api/voice-transcriptions/backfill', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({ conversations }),
   });
+  if (await handleQueueResponse(r)) return;      // 有别的长任务在跑：弹窗排队，不启动
   if (!r.ok) {
     const d = await r.json().catch(() => ({}));
     voiceBackfillActive = false;
@@ -5157,6 +5296,8 @@ async function startVoiceBackfill() {
     document.getElementById('voiceBackfillBtn').disabled = false;
     return;
   }
+  voiceBackfillActive = true;
+  document.getElementById('voiceBackfillBtn').disabled = true;
   loadStatus();
 }
 
@@ -5407,14 +5548,13 @@ function renderJobAlerts(alerts) {
   updateAlertScrollEdges();
 }
 
-/* The list is sized to hold whole notices only, so nothing ever peeks out at
-   the bottom as a faceless grey box. Scroll positions are then re-fitted once
-   the user stops scrolling. */
+/* 列表高度只由「内容」决定，和当前滚动位置、动画中的高度无关：
+   以前这两样都参与计算，算出来的数和当前高度互相影响，于是每轮询一次
+   （或每滚一下）就多算出几个像素，整列贴着窗口底部一路往上顶。 */
 let alertLastFitHeight = 0;
 
-// Height a card will have once its detail animation has finished. Measuring the
-// mid-animation size made the panel shrink and then jump when the animation
-// ended, so the finished size is what gets used.
+// 卡片「详情展开动画结束后」的高度。测量动画中途的高度会让面板先缩后跳，
+// 所以这里一律按结束状态算。
 function cardSettledHeight(card) {
   const wrap = card.querySelector('.alert-card-detail-wrap');
   const height = card.getBoundingClientRect().height;
@@ -5434,48 +5574,29 @@ function fitAlertStackHeight() {
     return;
   }
   const maxHeight = Math.max(180, window.innerHeight - 40);
-  const scrollTop = stack.scrollTop;
   const style = getComputedStyle(stack);
   const gap = parseFloat(style.rowGap) || 0;
-  // Lay the list out with the finished card heights so the result does not
-  // change while a detail is opening.
-  let cursor = parseFloat(style.paddingTop) || 0;
-  let fitted = 0;
-  for (const card of cards) {
-    cursor += cardSettledHeight(card);
-    const visible = cursor - scrollTop;
-    if (visible > 0.5) {
-      if (visible > maxHeight + 0.5) break;
-      fitted = visible;
-    }
-    cursor += gap;
-  }
-  const firstHeight = cardSettledHeight(cards[0]);
-  if (!fitted) fitted = maxHeight;
-  // While an older notice is open by hand, the list must never shrink: opening
-  // a detail should not make the whole panel smaller. (Newest-only expansion,
-  // which is the automatic default, still re-fits normally.)
+  const padTop = parseFloat(style.paddingTop) || 0;
+  const padBottom = parseFloat(style.paddingBottom) || 0;
+  // 卡片全展开后的总高度（含上下内边距）：放得下就正好放下，一点可滚动的缝都不留；
+  // 放不下就顶到窗口上限，多出来的部分交给列表自己滚。
+  let total = padTop + padBottom;
+  cards.forEach((card, index) => {
+    total += cardSettledHeight(card);
+    if (index < cards.length - 1) total += gap;
+  });
+  let height = Math.min(Math.ceil(total), maxHeight);
+  // 手动点开老卡片时不许变矮，否则刚展开就被截掉，看着像没点上。
   const manualExpand = cards.some(
     (card, index) => index > 0 && card.querySelector('.alert-card-detail-wrap.show')
   );
-  if (manualExpand) fitted = Math.max(fitted, alertLastFitHeight);
-  // Include the list's own bottom padding so an all-fits list has no 4px sliver
-  // left to scroll.
-  const padBottom = parseFloat(getComputedStyle(stack).paddingBottom) || 0;
-  fitted = Math.min(fitted + padBottom, maxHeight);
-  const height = Math.ceil(Math.max(fitted, Math.min(firstHeight, maxHeight)));
+  if (manualExpand) height = Math.max(height, Math.min(alertLastFitHeight, maxHeight));
+  // 第一张卡至少完整可见。
+  const firstHeight = Math.ceil(cardSettledHeight(cards[0]) + padTop + padBottom);
+  height = Math.min(Math.max(height, Math.min(firstHeight, maxHeight)), maxHeight);
+  // 算出来的数和上次一样就别再写一次，省得反复触发过渡和滚动事件。
+  if (stack.style.height !== height + 'px') stack.style.height = height + 'px';
   alertLastFitHeight = height;
-  stack.style.height = height + 'px';
-}
-
-let alertFitTimer = null;
-
-function scheduleAlertStackFit() {
-  clearTimeout(alertFitTimer);
-  alertFitTimer = setTimeout(() => {
-    fitAlertStackHeight();
-    updateAlertScrollEdges();
-  }, 320);
 }
 
 // Show the frosted strips only where a notice is actually cut off.
@@ -5486,10 +5607,8 @@ function updateAlertScrollEdges() {
   const stack = document.getElementById('scrapeAlertStack');
   if (!wrap || !stack) return;
   if (!alertScrollHooked) {
-    stack.addEventListener('scroll', () => {
-      updateAlertScrollEdges();
-      scheduleAlertStackFit();
-    }, { passive: true });
+    // 只更新上下两条毛玻璃提示，不再因为滚动去重算高度（会自己喂自己）。
+    stack.addEventListener('scroll', updateAlertScrollEdges, { passive: true });
     window.addEventListener('resize', () => {
       fitAlertStackHeight();
       updateAlertScrollEdges();
@@ -6884,6 +7003,126 @@ async function importDatabase() {
 }
 
 /* ── Media download ── */
+/* ── 「一次只跑一个」：按钮互斥、停止按钮、排队弹窗 ──
+   采集 / 刷新会话列表 / 语音转写补充 / 下载历史图片 / 下载转发资源 / 下载历史视频 抢的是
+   同一套登录态和抖音连接，后端只允许一个在跑。第二个被拦下时回 409 + queue，这里弹窗
+   说清楚；用户点「收起」之后，右下角那张常驻通知还留着，直到他自己关掉。 */
+
+/* 开始按钮：有任何一个长任务在跑就灰掉（busy）；「停止」只在它自己跑的时候露出来（own） */
+function syncJobButtons(prefix, busy, own) {
+  const start = document.getElementById(prefix + 'Btn');
+  const stop = document.getElementById(prefix + 'StopBtn');
+  if (start) start.disabled = !!busy;
+  if (stop) stop.style.display = own ? '' : 'none';
+}
+
+/* 开始接口回 409 + queue 时弹排队窗，并告诉调用方「别再往下走了」 */
+async function handleQueueResponse(r) {
+  if (!r || r.status !== 409) return false;
+  let d = {};
+  try { d = await r.json(); } catch (e) { d = {}; }
+  if (!d || !d.queue) return false;
+  showQueueModal(d.wanted || '', (d.busy && d.busy.label) || '');
+  return true;
+}
+
+let queueModalFocus = null;
+
+function showQueueModal(wanted, busyLabel) {
+  const modal = document.getElementById('queueModal');
+  if (!modal) return;
+  const title = document.getElementById('queueModalTitle');
+  const message = document.getElementById('queueModalMessage');
+  if (title) title.textContent = t('queueTitle');
+  if (message) message.textContent = t('queueBody', wanted, busyLabel || t('queueSomeJob'));
+  queueModalFocus = document.activeElement;
+  modal.hidden = false;
+}
+
+function closeQueueModal() {
+  const modal = document.getElementById('queueModal');
+  if (modal) modal.hidden = true;
+  if (queueModalFocus && queueModalFocus.focus) queueModalFocus.focus();
+  queueModalFocus = null;
+}
+
+document.addEventListener('keydown', event => {
+  const modal = document.getElementById('queueModal');
+  if (event.key === 'Escape' && modal && !modal.hidden) closeQueueModal();
+});
+
+/* ── 下载任务的逐条结果 ──
+   后端每个任务带一份 details：{items:[{name,status,reason}], counts:{ok,fail,skip}}。
+   这里把成功 / 失败 / 跳过的个数和每一条的名字、原因都列出来，不用再去翻日志文件。 */
+const mediaDetailIds = { images: 'backfill', forward: 'forwardMediaBackfill', videos: 'videoBackfill' };
+const mediaDetailOpen = { images: false, forward: false, videos: false };
+const mediaDetailTouched = { images: false, forward: false, videos: false };
+const dlMark = { ok: '✓', fail: '✗', skip: '—' };
+
+function toggleMediaDetails(key) {
+  mediaDetailOpen[key] = !mediaDetailOpen[key];
+  mediaDetailTouched[key] = true;
+  const prefix = mediaDetailIds[key];
+  const list = document.getElementById(prefix + 'DetailsList');
+  const btn = document.getElementById(prefix + 'DetailsToggle');
+  if (list) list.hidden = !mediaDetailOpen[key];
+  if (btn) btn.textContent = mediaDetailOpen[key] ? t('dlHide') : t('dlShow');
+}
+
+function renderMediaDetails(key, details) {
+  const prefix = mediaDetailIds[key];
+  const wrap = document.getElementById(prefix + 'Details');
+  if (!wrap) return;
+  const d = details || {};
+  const items = d.items || [];
+  const counts = d.counts || {};
+  const ok = counts.ok || 0, fail = counts.fail || 0, skip = counts.skip || 0;
+  if (!items.length && !ok && !fail && !skip) { wrap.hidden = true; return; }
+  wrap.hidden = false;
+
+  const sum = document.getElementById(prefix + 'DetailsSum');
+  if (sum) {
+    sum.innerHTML = '';
+    [['ok', ok], ['fail', fail], ['skip', skip]].forEach(pair => {
+      const chip = document.createElement('span');
+      chip.className = 'dl-chip dl-' + pair[0];
+      chip.textContent = dlMark[pair[0]] + ' ' + t('dl' + pair[0].charAt(0).toUpperCase() + pair[0].slice(1)) + ' ' + pair[1];
+      sum.appendChild(chip);
+    });
+  }
+
+  // 一出现失败就自动展开一次（这时用户最想看的正是这些），之后按用户自己的开合。
+  const list = document.getElementById(prefix + 'DetailsList');
+  const btn = document.getElementById(prefix + 'DetailsToggle');
+  if (!mediaDetailTouched[key] && fail > 0) mediaDetailOpen[key] = true;
+  if (btn) btn.textContent = mediaDetailOpen[key] ? t('dlHide') : t('dlShow');
+  if (list) list.hidden = !mediaDetailOpen[key];
+  if (!list || list.hidden) return;
+
+  list.innerHTML = '';
+  items.forEach(it => {
+    const row = document.createElement('div');
+    row.className = 'dl-row dl-' + (it.status || 'ok');
+    const mark = document.createElement('span');
+    mark.className = 'dl-mark';
+    mark.textContent = dlMark[it.status] || '·';
+    const name = document.createElement('span');
+    name.className = 'dl-name';
+    name.textContent = it.name || '';
+    const why = document.createElement('span');
+    why.className = 'dl-why';
+    why.textContent = it.reason || '';
+    row.appendChild(mark); row.appendChild(name); row.appendChild(why);
+    list.appendChild(row);
+  });
+  if (d.truncated) {
+    const more = document.createElement('div');
+    more.className = 'dl-more';
+    more.textContent = t('dlMore', d.shown || items.length, d.kept || items.length);
+    list.appendChild(more);
+  }
+}
+
 let backfillPollTimer = null;
 
 async function loadDownloadImages() {
@@ -6903,34 +7142,44 @@ async function toggleDownloadImages() {
 }
 
 async function startBackfill() {
-  document.getElementById('backfillBtn').disabled = true;
-  setStatusEl(document.getElementById('backfillStatus'), 'running');
+  const r = await fetch('/panel/api/media/backfill', { method: 'POST' });
+  if (await handleQueueResponse(r)) return;      // 有别的长任务在跑：弹窗排队，不启动
   setDynText(document.getElementById('backfillMsg'), '');
-  await fetch('/panel/api/media/backfill', { method: 'POST' });
-  if (backfillPollTimer) clearInterval(backfillPollTimer);
-  backfillPollTimer = setInterval(pollBackfill, 1500);
+  pollBackfill();
+}
+
+async function stopBackfill() {
+  const btn = document.getElementById('backfillStopBtn');
+  if (btn) btn.disabled = true;
+  try { await fetch('/panel/api/media/backfill/stop', { method: 'POST' }); } catch (e) {}
+  if (btn) btn.disabled = false;
+  pollBackfill();
 }
 
 async function pollBackfill() {
   try {
     const r = await fetch('/panel/api/media/backfill/status');
     const d = await r.json();
+    renderMediaDetails('images', d.details);
     const status = d.status || 'idle';
     const paused = !!d.paused && status === 'running';
-    setJobFastPoll('images', status === 'running');
+    const running = status === 'running';
+    setJobFastPoll('images', running);
     setStatusEl(document.getElementById('backfillStatus'), paused ? 'paused' : status);
-    if (status === 'running') {
+    syncJobButtons('backfill', running, running);
+    if (running) {
       setDynText(document.getElementById('backfillMsg'), t('backfillRunning', d.done || 0, d.total || 0));
-    } else if (status === 'completed') {
-      setDynText(document.getElementById('backfillMsg'), t('backfillDone', d.ok || 0, d.failed || 0));
-      document.getElementById('backfillBtn').disabled = false;
-      clearInterval(backfillPollTimer); backfillPollTimer = null;
-    } else if (status === 'failed') {
-      setDynText(document.getElementById('backfillMsg'), d.message || '');
-      document.getElementById('backfillBtn').disabled = false;
-      clearInterval(backfillPollTimer); backfillPollTimer = null;
+      // 页面是刷新进来的（不是从按钮起的那一次）也要自己接上轮询，
+      // 不然数字会冻在上一次取到的值上，看起来像卡死了。
+      if (!backfillPollTimer) backfillPollTimer = setInterval(pollBackfill, 1500);
     } else {
-      document.getElementById('backfillBtn').disabled = false;
+      if (backfillPollTimer) { clearInterval(backfillPollTimer); backfillPollTimer = null; }
+      if (status === 'completed') {
+        setDynText(document.getElementById('backfillMsg'),
+          t('backfillDone', d.ok || 0, d.exists || 0, d.failed || 0, d.skipped || 0));
+      } else if (status === 'failed') {
+        setDynText(document.getElementById('backfillMsg'), d.message || '');
+      }
     }
   } catch {}
 }
@@ -6955,30 +7204,44 @@ async function toggleDownloadForwardMedia() {
 }
 
 async function startForwardMediaBackfill() {
-  document.getElementById('forwardMediaBackfillBtn').disabled = true;
-  setStatusEl(document.getElementById('forwardMediaBackfillStatus'), 'running');
+  const r = await fetch('/panel/api/media/forward/backfill', { method: 'POST' });
+  if (await handleQueueResponse(r)) return;
   setDynText(document.getElementById('forwardMediaBackfillMsg'), '');
-  await fetch('/panel/api/media/forward/backfill', { method: 'POST' });
-  if (forwardMediaPollTimer) clearInterval(forwardMediaPollTimer);
-  forwardMediaPollTimer = setInterval(pollForwardMediaBackfill, 1500);
+  pollForwardMediaBackfill();
+}
+
+async function stopForwardMediaBackfill() {
+  const btn = document.getElementById('forwardMediaBackfillStopBtn');
+  if (btn) btn.disabled = true;
+  try { await fetch('/panel/api/media/forward/backfill/stop', { method: 'POST' }); } catch (e) {}
+  if (btn) btn.disabled = false;
+  pollForwardMediaBackfill();
 }
 
 async function pollForwardMediaBackfill() {
   try {
     const r = await fetch('/panel/api/media/forward/status');
     const d = await r.json();
+    renderMediaDetails('forward', d.details);
     const status = d.status || 'idle';
     const paused = !!d.paused && status === 'running';
+    const running = status === 'running';
     setStatusEl(document.getElementById('forwardMediaBackfillStatus'), paused ? 'paused' : status);
-    if (status === 'running') {
+    syncJobButtons('forwardMediaBackfill', running, running);
+    if (running) {
       setDynText(document.getElementById('forwardMediaBackfillMsg'),
         t('forwardBackfillRunning', d.done || 0, d.total || 0));
-    } else if (status === 'completed' || status === 'failed') {
-      setDynText(document.getElementById('forwardMediaBackfillMsg'), d.message || '');
-      document.getElementById('forwardMediaBackfillBtn').disabled = false;
-      clearInterval(forwardMediaPollTimer); forwardMediaPollTimer = null;
+      if (!forwardMediaPollTimer) forwardMediaPollTimer = setInterval(pollForwardMediaBackfill, 1500);
     } else {
-      document.getElementById('forwardMediaBackfillBtn').disabled = false;
+      if (forwardMediaPollTimer) { clearInterval(forwardMediaPollTimer); forwardMediaPollTimer = null; }
+      if (status === 'completed') {
+        // 分开报「本次新存」和「以前就存好了」：以前两样混在一起，再点一次还是同一个数。
+        setDynText(document.getElementById('forwardMediaBackfillMsg'), t('forwardBackfillDone',
+          d.done || 0, d.resources || 0,
+          (d.existing || 0) + (d.video_skipped || 0), d.video_fail || 0));
+      } else if (status === 'failed') {
+        setDynText(document.getElementById('forwardMediaBackfillMsg'), d.message || '');
+      }
     }
   } catch {}
 }
@@ -6986,46 +7249,64 @@ async function pollForwardMediaBackfill() {
 /* ── 视频回填 ── */
 let videoBackfillPollTimer = null;
 
+// 这条统计要扫整张库，后端第一次算要好几种（大库十几秒）。算好之前先写「正在
+// 统计…」，隔一会儿自己再来问，不要让人对着一个空位等。
+let videoPendingTries = 0;
+
 async function loadVideoPending() {
   try {
     const r = await fetch('/panel/api/media/videos/pending');
     const d = await r.json();
-    setDynText(document.getElementById('videoPendingCount'), t('videoPendingTxt', d.pending || 0));
+    const el = document.getElementById('videoPendingCount');
+    if (d.ready === false) {
+      setDynText(el, t('videoPendingCalc'));
+      if (videoPendingTries++ < 20) setTimeout(loadVideoPending, 1500);
+      return;
+    }
+    videoPendingTries = 0;
+    setDynText(el, t('videoPendingTxt', d.pending || 0));
   } catch {}
 }
 
 async function startVideoBackfill() {
-  document.getElementById('videoBackfillBtn').disabled = true;
-  setStatusEl(document.getElementById('videoBackfillStatus'), 'running');
+  const r = await fetch('/panel/api/media/videos/backfill', { method: 'POST' });
+  if (await handleQueueResponse(r)) return;
   setDynText(document.getElementById('videoBackfillMsg'), '');
-  await fetch('/panel/api/media/videos/backfill', { method: 'POST' });
-  if (videoBackfillPollTimer) clearInterval(videoBackfillPollTimer);
-  videoBackfillPollTimer = setInterval(pollVideoBackfill, 1500);
+  pollVideoBackfill();
+}
+
+async function stopVideoBackfill() {
+  const btn = document.getElementById('videoBackfillStopBtn');
+  if (btn) btn.disabled = true;
+  try { await fetch('/panel/api/media/videos/backfill/stop', { method: 'POST' }); } catch (e) {}
+  if (btn) btn.disabled = false;
+  pollVideoBackfill();
 }
 
 async function pollVideoBackfill() {
   try {
     const r = await fetch('/panel/api/media/videos/status');
     const d = await r.json();
+    renderMediaDetails('videos', d.details);
     const status = d.status || 'idle';
     const paused = !!d.paused && status === 'running';
-    setJobFastPoll('videos', status === 'running');
+    const running = status === 'running';
+    setJobFastPoll('videos', running);
     setStatusEl(document.getElementById('videoBackfillStatus'), paused ? 'paused' : status);
-    if (status === 'running') {
+    syncJobButtons('videoBackfill', running, running);
+    if (running) {
       setDynText(document.getElementById('videoBackfillMsg'),
         t('videoBackfillRunning', d.ok||0, d.failed||0, d.skipped||0, d.total||0));
-    } else if (status === 'completed') {
-      setDynText(document.getElementById('videoBackfillMsg'),
-        t('videoBackfillDone', d.ok||0, d.failed||0, d.skipped||0));
-      document.getElementById('videoBackfillBtn').disabled = false;
-      clearInterval(videoBackfillPollTimer); videoBackfillPollTimer = null;
-      loadVideoPending();
-    } else if (status === 'failed') {
-      setDynText(document.getElementById('videoBackfillMsg'), d.message || '');
-      document.getElementById('videoBackfillBtn').disabled = false;
-      clearInterval(videoBackfillPollTimer); videoBackfillPollTimer = null;
+      if (!videoBackfillPollTimer) videoBackfillPollTimer = setInterval(pollVideoBackfill, 1500);
     } else {
-      document.getElementById('videoBackfillBtn').disabled = false;
+      if (videoBackfillPollTimer) { clearInterval(videoBackfillPollTimer); videoBackfillPollTimer = null; }
+      if (status === 'completed') {
+        setDynText(document.getElementById('videoBackfillMsg'),
+          t('videoBackfillDone', d.ok||0, d.failed||0, d.skipped||0));
+        loadVideoPending();
+      } else if (status === 'failed') {
+        setDynText(document.getElementById('videoBackfillMsg'), d.message || '');
+      }
     }
   } catch {}
 }
@@ -10017,9 +10298,13 @@ const LOG_KINDS = {
   server: { path: 'config/logs/server.log', note: 'logsNoteServer', empty: 'logsEmptyServer' },
   restart: { path: 'config/logs/restart.log', note: 'logsNoteRestart', empty: 'logsEmptyRestart' },
   public: { path: 'config/logs/cloudflared.log', note: 'logsNotePublic', empty: 'logsEmptyPublic' },
+  media: { path: 'config/logs/media.log', note: 'logsNoteMedia', empty: 'logsEmptyMedia' },
 };
 //: 每一份日志对应哪个单选按钮（切语言、回到这一页时要把界面拨回当前那份）
-const LOGS_KIND_RADIOS = { server: 'logsKindServer', restart: 'logsKindRestart', public: 'logsKindPublic' };
+const LOGS_KIND_RADIOS = {
+  server: 'logsKindServer', restart: 'logsKindRestart',
+  public: 'logsKindPublic', media: 'logsKindMedia',
+};
 //: 「重启服务」这件事要跨过一次页面刷新（刷新之后才知道是它把页面刷回来的）
 const LOGS_RESTART_KEY = 'panel-logs-restart';
 //: 最多等多久（秒）：这次中断包含前端构建，比「更新后自动重启」久，得留够时间

@@ -95,12 +95,14 @@ def test_backfill_downloads_and_records_paths(temp_db, media_dirs, monkeypatch):
 
     fetched = []
 
-    def fake_save_emoji(url, directory):
+    def fake_save_emoji(url, directory, created=None):
         fetched.append(url)
         os.makedirs(directory, exist_ok=True)
         name = hashlib.md5(url.encode()).hexdigest()[:16] + ".webp"
         with open(os.path.join(directory, name), "wb") as handle:
             handle.write(b"RIFF....WEBP" + b"x" * 200)
+        if created is not None:
+            created.append("emoji/" + name)
         return "emoji/" + name
 
     monkeypatch.setattr(web_scraper, "_save_emoji", fake_save_emoji)
@@ -245,9 +247,9 @@ def test_spirit_emoji_backfill_records_the_local_copy(temp_db, media_dirs, monke
 
     fetched = []
 
-    def fake_save_emoji(url, directory):
+    def fake_save_emoji(url, directory, created=None):
         fetched.append(url)
-        return _write_emoji(directory, url)
+        return _write_emoji(directory, url, created)
 
     monkeypatch.setattr(web_scraper, "_save_emoji", fake_save_emoji)
     stats = media_backfill.backfill_media(conn)
@@ -273,7 +275,7 @@ def test_spaced_json_is_still_found(temp_db, media_dirs, monkeypatch):
     assert [r["msg_id"] for r in media_backfill.iter_media_rows(conn)] == ["srv_519"]
     monkeypatch.setattr(card_icons, "_fetch_icon", lambda url: (b"x" * 200, "image/webp"))
     monkeypatch.setattr(web_scraper, "_save_emoji",
-                        lambda url, directory: _write_emoji(directory, url))
+                        lambda url, directory, created=None: _write_emoji(directory, url, created))
     assert media_backfill.backfill_media(conn)["ok"] == 1
     conn.close()
 
@@ -292,7 +294,7 @@ def test_scrape_end_pass_downloads_missing_media(temp_db, media_dirs, monkeypatc
     conn.commit()
 
     monkeypatch.setattr(web_scraper, "_save_emoji",
-                        lambda url, directory: _write_emoji(directory, url))
+                        lambda url, directory, created=None: _write_emoji(directory, url, created))
     scraper = web_scraper.WebChatScraper()
     scraper._db_conn = conn          # 主线程的连接，和真实采集一样
     asyncio.run(scraper._backfill_missing_media())
@@ -337,11 +339,13 @@ def test_extract_all_runs_the_media_pass_once(temp_db, monkeypatch):
     scraper._db_conn.close()
 
 
-def _write_emoji(directory, url):
+def _write_emoji(directory, url, created=None):
     os.makedirs(directory, exist_ok=True)
     name = hashlib.md5(url.encode()).hexdigest()[:16] + ".gif"
     with open(os.path.join(directory, name), "wb") as handle:
         handle.write(b"GIF89a" + b"x" * 200)
+    if created is not None:
+        created.append("emoji/" + name)
     return "emoji/" + name
 
 

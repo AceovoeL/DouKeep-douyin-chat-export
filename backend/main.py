@@ -88,7 +88,7 @@ def _upgrade_password_hash(pw: str) -> None:
         cfg["password_hash"] = passwords.hash_password(pw)
         config.save_config(cfg)
     except OSError as exc:
-        print(f"[!] 升级面板密码哈希失败（{exc}），下次输密码再试")
+        print(log_text(f"[!] 升级面板密码哈希失败（{exc}），下次输密码再试"))
 
 
 def _verify_token(token: str) -> bool:
@@ -328,7 +328,7 @@ def auth_login(req: AuthLoginRequest, request: Request):
                 scope=access.SCOPE_PANEL,
                 origin=access.ORIGIN_PUBLIC if origin == "public" else access.ORIGIN_LAN)
             access_log.info(
-                "面板密码错误（来自 %s，这台设备连续第 %d 次，全服务累计第 %d 次）",
+                log_text("面板密码错误（来自 %s，这台设备连续第 %d 次，全服务累计第 %d 次）"),
                 client_host or "?", count, state["failures"])
             if count >= access.MAX_DEVICE_FAILURES:
                 access.remember_pending_device(
@@ -614,7 +614,7 @@ def get_forward_messages(msg_id: str):
         raise HTTPException(422, "这不是合并转发消息")
     local_media = sum(1 for row in result.get("items") or [] if row.get("media_local_path"))
     access_log.info(
-        "合并转发 %s「%s」正文 %s/%s，缺失 %s，已挂本地媒体 %s 条",
+        log_text("合并转发 %s「%s」正文 %s/%s，缺失 %s，已挂本地媒体 %s 条"),
         msg_id, result.get("title") or "聊天记录",
         result.get("available"), result.get("total"),
         result.get("missing"), local_media,
@@ -674,6 +674,7 @@ app.include_router(chatlab_router)
 # 表情包同步：某个人发过的表情包目录 + 图片（按内容 MD5 去重）
 from backend.stickers import stickers_router
 from backend import visit_count
+from common.i18n import log_text
 app.include_router(stickers_router)
 
 
@@ -687,7 +688,7 @@ async def startup():
     # 弹「无法验证发布者」（那个框在我们跑起来之前就出现，拦不住）。这里把它清掉，之后就安静了。
     unmarked = download_mark.strip_project_download_marks()
     if unmarked:
-        print(f"[i] 已清除 {len(unmarked)} 个文件的下载标记，下次双击启动脚本不会再弹安全警告", flush=True)
+        print(log_text(f"[i] 已清除 {len(unmarked)} 个文件的下载标记，下次双击启动脚本不会再弹安全警告"), flush=True)
     init_db()
     # 装上新版后只跑一次的自动升级（已经跑过就跳过，见 common/upgrade_migrations.py）。
     # 放在读配置之前：万一它要补字段，后面读到的就是补完之后的。

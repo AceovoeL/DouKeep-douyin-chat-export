@@ -481,12 +481,12 @@ def test_panel_warns_with_red_bold_before_mounting_without_a_password():
 
 
 def test_panel_asks_before_clearing_the_password_under_public_access():
-    """面板接线：公网开着时清密码，先问一句（正文说清楚「公网不会被关掉」）。"""
+    """面板接线：公网开着时清密码，先问一句（正文说清楚「清除后谁都不用密码就能进」）。"""
     html = open(PANEL_HTML, encoding="utf-8").read()
     assert "pubClearPasswordTitle" in html and "pubClearPassword" in html
     assert "if (lanAccess && lanAccess.public_on)" in html
     assert "clearLanPassword" in html
-    assert "公网访问不会被关掉" in html and "Public access will not be turned off" in html
+    assert "任何知道域名的人都能" in html and "anyone who knows this domain can" in html
 
 
 def test_panel_does_not_leave_the_mount_button_dead():

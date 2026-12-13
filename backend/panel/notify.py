@@ -9,6 +9,7 @@ import json
 import os
 
 from common import config
+from common.i18n import log_text
 
 
 def send_serverchan_sync(sendkey: str, title: str, desp: str) -> tuple[bool, str]:
@@ -64,9 +65,9 @@ async def notify_on_failure(title: str, desp: str) -> None:
     try:
         ok, msg = await asyncio.to_thread(send_serverchan_sync, sendkey, title, desp)
         if not ok:
-            print(f"[!] 通知发送失败: {msg}")
+            print(log_text(f"[!] 通知发送失败: {msg}"))
     except Exception as e:
-        print(f"[!] 通知发送异常: {e}")
+        print(log_text(f"[!] 通知发送异常: {e}"))
 
 
 #: 「定时检查更新发现新版本」等其他通知走的是同一件事（读 SendKey、没配就静默返回）。

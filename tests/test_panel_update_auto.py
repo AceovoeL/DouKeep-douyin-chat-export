@@ -472,9 +472,9 @@ def test_auto_update_switch_saves_right_away():
 
 
 def test_panel_note_lists_the_safety_valves():
-    """说明文字要把「什么时候只发通知」和「旧文件会先备份」都讲出来。"""
+    """说明文字要把「什么时候只发通知」和「哪些数据不受影响」都讲出来。"""
     html = open(PANEL_HTML, encoding="utf-8").read()
-    assert "有采集、语音转写、下载任务在运行" in html
-    assert "被替换的旧代码文件会先备份一份" in html
-    assert "a scrape / transcription / download job is running" in html
-    assert "Replaced code files are backed up first" in html
+    assert "有任务在运行时只发通知" in html
+    assert "data、config、venv 不受影响" in html
+    assert "Running jobs only trigger a notification" in html
+    assert "data, config and venv are untouched" in html

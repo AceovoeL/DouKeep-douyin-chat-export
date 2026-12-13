@@ -71,6 +71,7 @@ from collections.abc import Mapping
 from urllib.parse import unquote
 
 from common import config, paths, passwords
+from common.i18n import log_text
 
 #: 记住「这台设备已经过了访问密码」用的 Cookie 名字
 COOKIE_NAME = "access_token"
@@ -337,7 +338,7 @@ def _rehash_stored(password: str) -> None:
     try:
         update_config(lambda cfg: cfg.__setitem__("lan_password_hash", passwords.hash_password(password)))
     except OSError as exc:
-        print(f"[!] 升级访问密码哈希失败（{exc}），下次输密码再试")
+        print(log_text(f"[!] 升级访问密码哈希失败（{exc}），下次输密码再试"))
 
 
 def set_password(password: str) -> bool:
@@ -801,7 +802,7 @@ def remember_device(ip: str = "", user_agent: str | None = None, *,
 
         update_config(mutate)
     except OSError as exc:                       # 磁盘写不进去：这次先放行，别把用户挡在外面
-        print(f"[!] 保存信任设备失败（{exc}），本次访问仍然放行")
+        print(log_text(f"[!] 保存信任设备失败（{exc}），本次访问仍然放行"))
     return device_id, token
 
 
@@ -963,7 +964,7 @@ def remember_pending_device(ip: str = "", user_agent: str | None = None, *,
 
         update_config(mutate)
     except OSError as exc:
-        print(f"[!] 保存「需手动确认」失败（{exc}）")
+        print(log_text(f"[!] 保存「需手动确认」失败（{exc}）"))
     return record
 
 

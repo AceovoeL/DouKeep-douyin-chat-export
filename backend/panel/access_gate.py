@@ -31,6 +31,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 
 from common import access
 from common import appearance as _appearance
+from common.i18n import log_text
 
 log = logging.getLogger("app.access")
 
@@ -444,11 +445,11 @@ async def gate_middleware(request: Request, call_next):
     if not access.is_remote(client_host):
         return await call_next(request)          # 本机：永远不用钥匙
     if not access.open_to_outsiders():
-        log.info("拒绝来自 %s 的请求（未开放局域网访问）：%s", client_host, path)
+        log.info(log_text("拒绝来自 %s 的请求（未开放局域网访问）：%s"), client_host, path)
         return denial_response(request)
     if should_gate(request):
         locked = access.guard_locked_seconds()
-        log.info("设备 %s 还没通过访问密码%s：%s",
+        log.info(log_text("设备 %s 还没通过访问密码%s：%s"),
                  client_host, f"（服务已锁定 {locked} 秒）" if locked else "", path)
         return gate_response(request)
     return await call_next(request)
@@ -536,11 +537,11 @@ async def access_login(request: Request):
         f"/access?next={quote(next_path, safe='')}", status_code=303,
     )
     if access.is_pending(client_host, user_agent):
-        log.info("设备已被暂停（%s），不再受理它的密码尝试", client_host)
+        log.info(log_text("设备已被暂停（%s），不再受理它的密码尝试"), client_host)
         return back_to_login
     locked = access.guard_locked_seconds()
     if locked:
-        log.info("登录已锁定（还要 %d 秒），不受理来自 %s 的密码尝试", locked, client_host)
+        log.info(log_text("登录已锁定（还要 %d 秒），不受理来自 %s 的密码尝试"), locked, client_host)
         return back_to_login
     if not access.verify_password(str(payload.get("password") or "")):
         key = _device_key(client_host, user_agent)
@@ -548,7 +549,7 @@ async def access_login(request: Request):
         origin = _request_origin(request)
         state = access.record_guard_failure(ip=client_host, user_agent=user_agent,
                                             origin=origin)
-        log.info("访问密码错误（来自 %s，这台设备连续第 %d 次，全服务累计第 %d 次）",
+        log.info(log_text("访问密码错误（来自 %s，这台设备连续第 %d 次，全服务累计第 %d 次）"),
                  client_host or "?", count, state["failures"])
         if count >= access.MAX_DEVICE_FAILURES:
             # 这台设备错得实在太多：单独记进「需手动确认」，等主机上的人来解除
@@ -556,7 +557,7 @@ async def access_login(request: Request):
                 client_host, user_agent, reason=access.PENDING_TOO_MANY_FAILURES,
                 failures=count, origin=origin)
             _clear_device_failures(key)
-            log.info("设备连错 %d 次访问密码，已单独暂停（%s）", count, client_host)
+            log.info(log_text("设备连错 %d 次访问密码，已单独暂停（%s）"), count, client_host)
             return back_to_login
         if access.guard_locked_seconds():
             # 这一次错误刚好把全服务那本账点着了：让浏览器去看「已锁定、还要等多久」，
@@ -576,7 +577,7 @@ async def access_login(request: Request):
             f"/access?err=1&next={quote(next_path, safe='')}", status_code=303,
         )
     device_id, token = remembered
-    log.info("设备通过访问密码（%s，%s），已加入信任设备", client_host, device_id)
+    log.info(log_text("设备通过访问密码（%s，%s），已加入信任设备"), client_host, device_id)
     response = RedirectResponse(next_path, status_code=303)
     _set_cookie(response, f"{device_id}.{token}", max_age=TRUSTED_COOKIE_MAX_AGE)
     return response

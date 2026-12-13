@@ -15,6 +15,7 @@ from common.owner import FALLBACK_NAME, detect_owner
 from extractor.im_media import live_photo_cenc
 from extractor.models import get_db
 from backend.forwarded import as_object, resolve_forward
+from common.i18n import log_text
 
 # DB msg_type → ChatLab message type
 CHATLAB_TYPE_MAP = {
@@ -761,7 +762,7 @@ class ChatLabExporter:
         owner_uid, owner_name = detect_owner(conn)
         # 认不出来时沿用旧行为：名字留「我」，uid 留空（sender_uid 也为空的系统行就显示「我」）
         owner_name = owner_name or FALLBACK_NAME
-        print(f"[*] 检测到 owner: {owner_name} ({owner_uid})")
+        print(log_text(f"[*] 检测到 owner: {owner_name} ({owner_uid})"))
 
         # Find conversation
         if self.conv_name:
@@ -775,12 +776,12 @@ class ChatLabExporter:
             ).fetchone()
 
         if not row:
-            print(f"[-] 未找到会话: {self.conv_name or '(any)'}")
+            print(log_text(f"[-] 未找到会话: {self.conv_name or '(any)'}"))
             return None
 
         conv_id = row["conv_id"]
         conv_name = row["name"]
-        print(f"[*] 导出会话: {conv_name} (ID: {conv_id})")
+        print(log_text(f"[*] 导出会话: {conv_name} (ID: {conv_id})"))
 
         exported_at = int(time.time())
         if output_path is None:
@@ -811,7 +812,7 @@ class ChatLabExporter:
         sql += " ORDER BY m.seq ASC"
         messages = conn.execute(sql, params).fetchall()
 
-        print(f"[*] 共 {len(messages)} 条消息")
+        print(log_text(f"[*] 共 {len(messages)} 条消息"))
 
         # Build users map from DB
         users_map = {}
@@ -927,38 +928,38 @@ class ChatLabExporter:
                 pass
             raise
         if self.output_format == "json":
-            print(f"[+] JSON 导出完成: {output_path}")
+            print(log_text(f"[+] JSON 导出完成: {output_path}"))
         elif self.output_format == "txt":
             skipped_empty = sum(1 for msg in chatlab_messages if is_empty_system_message(msg))
-            print(f"[+] 纯文本导出完成: {output_path}")
+            print(log_text(f"[+] 纯文本导出完成: {output_path}"))
         else:
-            print(f"[+] JSONL 导出完成: {output_path}")
+            print(log_text(f"[+] JSONL 导出完成: {output_path}"))
 
-        print(f"  消息: {len(chatlab_messages)}")
-        print(f"  成员: {len(members)}")
+        print(log_text(f"  消息: {len(chatlab_messages)}"))
+        print(log_text(f"  成员: {len(members)}"))
         if plain and self.name_style != NAME_STYLE_FULL:
             word = "数字" if self.name_style == NAME_STYLE_NUMBER else "字母"
-            print(f"  昵称: 用{word}代号代替（开头附对照表）")
+            print(log_text(f"  昵称: 用{word}代号代替（开头附对照表）"))
         if image_count:
             if plain:
-                print(f"  图片: {image_count} (只写 [图片] 标签)")
+                print(log_text(f"  图片: {image_count} (只写 [图片] 标签)"))
             else:
-                print(f"  图片: {image_count} (嵌入 data URL: {image_embedded})")
+                print(log_text(f"  图片: {image_count} (嵌入 data URL: {image_embedded})"))
         if emoji_count:
-            print(f"  表情: {emoji_count} (转为文字标签)")
+            print(log_text(f"  表情: {emoji_count} (转为文字标签)"))
         if voice_count:
-            print(f"  语音: {voice_count} (转为文字标签)")
+            print(log_text(f"  语音: {voice_count} (转为文字标签)"))
         if video_count:
             tail = "" if plain else " + 封面图"
-            print(f"  视频: {video_count} (转为文字标签{tail})")
+            print(log_text(f"  视频: {video_count} (转为文字标签{tail})"))
         if system_count:
             tail = f"，另有 {skipped_empty} 条空通知未写入" if skipped_empty else " (模板渲染为文字)"
-            print(f"  系统消息: {system_count - skipped_empty}{tail}")
+            print(log_text(f"  系统消息: {system_count - skipped_empty}{tail}"))
         if share_normalized:
             label = "分享" if plain else "分享视频"
-            print(f"  {label}: {share_normalized} (含 type=1 错分类的)")
+            print(log_text(f"  {label}: {share_normalized} (含 type=1 错分类的)"))
         if ref_count:
-            print(f"  引用/回复: {ref_count}")
+            print(log_text(f"  引用/回复: {ref_count}"))
         size_mb = os.path.getsize(output_path) / (1024 * 1024)
-        print(f"  文件大小: {size_mb:.1f} MB")
+        print(log_text(f"  文件大小: {size_mb:.1f} MB"))
         return output_path

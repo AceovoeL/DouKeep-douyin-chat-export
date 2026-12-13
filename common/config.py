@@ -11,6 +11,7 @@ import subprocess
 import time
 
 from common import paths
+from common.i18n import log_text
 
 #: 持久 API token 的有效期（秒）。到期后外部程序要重新生成一个新的。
 API_TOKEN_TTL = 180 * 24 * 3600
@@ -37,7 +38,7 @@ def load_config() -> dict:
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
         # Don't let a corrupted config file block service startup —
         # fall back to defaults and let the next save overwrite it.
-        print(f"[!] panel_config.json 损坏 ({e})，使用默认配置")
+        print(log_text(f"[!] panel_config.json 损坏 ({e})，使用默认配置"))
         return _defaults()
 
 
@@ -77,7 +78,7 @@ def _restrict_permissions(path: str) -> None:
             capture_output=True, timeout=10,
         )
     except Exception as exc:                      # noqa: BLE001 —— 权限收紧失败不影响功能
-        print(f"[!] 没能收紧配置文件权限（{exc}），不影响使用")
+        print(log_text(f"[!] 没能收紧配置文件权限（{exc}），不影响使用"))
 
 
 def save_config(cfg: dict) -> None:
@@ -128,7 +129,7 @@ def ensure_api_token() -> str:
         cfg["api_token"] = token
         cfg["api_token_issued_at"] = int(time.time())
         save_config(cfg)
-        print("[i] 已生成 API token（panel_config.json 的 api_token 字段）")
+        print(log_text("[i] 已生成 API token（panel_config.json 的 api_token 字段）"))
     elif not cfg.get("api_token_issued_at"):
         # 老配置没记签发时间：补上（一次性升级脚本也会做同样的事）。
         cfg["api_token_issued_at"] = int(time.time())

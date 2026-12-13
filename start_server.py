@@ -7,14 +7,15 @@ import os
 sys.path.insert(0, os.path.dirname(__file__))
 
 from extractor.models import init_db
+from common.i18n import log_text
 
 if __name__ == "__main__":
     # Ensure database exists
     init_db()
-    print("[+] 数据库已初始化")
+    print(log_text("[+] 数据库已初始化"))
     print()
-    print("启动后端 API 服务 (端口 8000)...")
-    print("前端请在另一个终端运行: cd frontend && npm run dev")
+    print(log_text("启动后端 API 服务 (端口 8000)..."))
+    print(log_text("前端请在另一个终端运行: cd frontend && npm run dev"))
     print()
 
     subprocess.run([

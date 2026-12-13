@@ -15,7 +15,7 @@ import urllib.request
 from datetime import datetime, timezone
 from threading import Lock, Thread
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from backend import visit_count
 from pydantic import BaseModel
@@ -28,7 +28,10 @@ from common import config as _cfg, paths
 from common import appearance as _appearance
 from common import github_auth as _github_auth
 from common import version as _version
+from common import i18n as _i18n
 from backend.panel import emoji_pack as _emoji_pack
+from backend.panel import media_details as _media_details
+from backend.panel import media_log as _media_log
 from backend.panel import notify as _notify
 from backend.panel import access_gate as _gate
 from backend.panel.scheduler import (
@@ -169,12 +172,15 @@ _backfill_state = {
     "total": 0,
     "done": 0,
     "ok": 0,
+    "exists": 0,       # 本地早就有的（这次没下载，不算新存）
     "failed": 0,
     "message": "",
     "started_at": None,
     "finished_at": None,
     "paused": False,   # set while an error dialog is open for this job
     "stop": False,     # cooperative stop requested from the panel
+    # 逐条明细：哪一条成功、哪一条没下到、为什么。面板在按钮下面列出来。
+    "details": _media_details.DetailList(),
 }
 
 _video_backfill_state = {
@@ -189,6 +195,7 @@ _video_backfill_state = {
     "finished_at": None,
     "paused": False,
     "stop": False,
+    "details": _media_details.DetailList(),
 }
 
 # 合并转发卡片里的资源（「下载转发聊天记录历史资源」按钮）
@@ -196,16 +203,20 @@ _forward_media_state = {
     "status": "idle",
     "total": 0,
     "done": 0,
-    "ok": 0,
+    "ok": 0,               # 这次真正新存下来的图片 / 表情 / 封面
+    "exists": 0,           # 本地早就有的（这次没下载）
+    "resources": 0,        # 面板那一句「存下资源」用的数（只数新存的）
     "failed": 0,
     "video_total": 0,
     "video_ok": 0,
+    "video_skipped": 0,
     "video_fail": 0,
     "message": "",
     "started_at": None,
     "finished_at": None,
     "paused": False,
     "stop": False,
+    "details": _media_details.DetailList(),
 }
 
 # ── Self-update state（「关于」页的更新按钮） ──
@@ -855,12 +866,18 @@ async def stop_job(job: str) -> dict:
 
 
 def _stop_media_backfill() -> dict:
-    state = _backfill_state
-    if state.get("status") != "running":
-        return {"status": "not_running"}
-    state["stop"] = True
-    state["paused"] = False   # let the loop reach its stop check
-    return {"status": "stopping"}
+    """停「下载历史图片」；顺带把同一节里的「下载转发资源」一起停下。
+
+    这两个按钮在面板上是同一节，用户点「停止」想要的是「这一块别再下了」，
+    让他再去找第二个停止按钮反而别扭。
+    """
+    result = "not_running"
+    for state in (_backfill_state, _forward_media_state):
+        if state.get("status") == "running":
+            state["stop"] = True
+            state["paused"] = False   # let the loop reach its stop check
+            result = "stopping"
+    return {"status": result}
 
 
 def _stop_video_backfill() -> dict:
@@ -871,6 +888,81 @@ def _stop_video_backfill() -> dict:
     state["paused"] = False   # let the gate raise JobStopped
     return {"status": "stopping"}
 
+
+# ── 长任务闸门：一次只跑一个 ────────────────────────────────────────────────
+#
+# 采集、刷新会话列表、语音转写补充、下载历史图片、下载转发资源、下载历史视频，这六件事
+# 抢的是同一套东西：同一个浏览器登录态、同一条抖音 CDN、同一个 sqlite 库。两个一起跑
+# 只会互相把对方的连接掐断（日志里成片的 10054），看起来还像随机失败。所以这里统一
+# 登记「现在谁在占着」：后点的那个不启动，直接回一句「正在排队」，面板弹窗提示，
+# 用户收起之后留一张右下角的常驻通知，直到自己关掉。
+
+#: 长任务的键 / 面板上给用户看的名字（顺序就是检查的顺序）
+_LONG_JOB_LABELS = (
+    ("scrape", "采集"),
+    ("voice", "语音转写补充"),
+    ("refresh", "刷新会话列表"),
+    ("images", "下载历史图片"),
+    ("forward", "下载转发聊天记录历史资源"),
+    ("videos", "下载历史视频"),
+)
+
+
+def _long_job_running() -> dict | None:
+    """现在有哪个长任务在跑？返回 {"key", "label"}；都没有返回 None。"""
+    scrape_running = _scrape_state.get("status") == "running"
+    running = {
+        "scrape": scrape_running and _scrape_state.get("kind", "scrape") != JOB_VOICE,
+        "voice": scrape_running and _scrape_state.get("kind") == JOB_VOICE,
+        "refresh": _discover_state.get("status") == "running",
+        "images": _backfill_state.get("status") == "running",
+        "forward": _forward_media_state.get("status") == "running",
+        "videos": _video_backfill_state.get("status") == "running",
+    }
+    for key, label in _LONG_JOB_LABELS:
+        if running.get(key):
+            return {"key": key, "label": label}
+    return None
+
+
+def _queue_notice(busy: dict, wanted: str, job: str) -> JSONResponse:
+    """「这个任务被挡下了，正在排队」：留一张右下角常驻通知，并让面板弹一次窗。"""
+    message = f"{wanted}暂时不能开始：{busy['label']}正在运行"
+    detail = (
+        f"等它跑完，或者在它那一节点一次「停止」，再点一次「{wanted}」就行。\n"
+        "同一时间只跑一个：采集、刷新会话列表、语音转写补充、下载图片、下载转发资源、"
+        "下载视频都要抢同一个登录态和抖音的连接，同时跑容易互相掐断。"
+    )
+    # 反复点同一个任务时别刷屏：最后一张通知还是它，就只把次数加一。
+    alerts = _job_error_state.setdefault("alerts", [])
+    existing = alerts[-1] if alerts else None
+    if existing is not None and existing.get("job") == job and existing.get("message") == message:
+        existing["count"] = int(existing.get("count", 1)) + 1
+        existing["at"] = time.time()
+    else:
+        _job_error_state["seq"] = int(_job_error_state.get("seq", 0)) + 1
+        _push_job_alert({
+            "id": _job_error_state["seq"],
+            "job": job,
+            "message": message,
+            "detail": detail,
+            "at": time.time(),
+            "count": 1,
+            "resolved_by": "queued",
+        })
+    return JSONResponse(
+        {"status": "queued", "error": message, "busy": busy, "wanted": wanted, "queue": True},
+        status_code=409,
+    )
+
+
+def _stop_forward_media_backfill() -> dict:
+    state = _forward_media_state
+    if state.get("status") != "running":
+        return {"status": "not_running"}
+    state["stop"] = True
+    state["paused"] = False   # let the loop reach its stop check
+    return {"status": "stopping"}
 
 def _new_log_watch_state() -> dict:
     """盯日志用的共享状态：读到哪儿了、这轮报过几条致命错误、最后那条错误。
@@ -947,7 +1039,7 @@ async def restore_schedule_on_startup():
         return
     parsed = _parse_cron(cron)
     if not parsed:
-        print(f"[scheduler] 配置中的 cron 表达式无效: {cron}", flush=True)
+        print(log_text(f"[scheduler] 配置中的 cron 表达式无效: {cron}"), flush=True)
         return
     next_run = _next_cron_run(parsed)
     _scheduler_state["enabled"] = True
@@ -958,7 +1050,7 @@ async def restore_schedule_on_startup():
     )
     from datetime import datetime
     next_str = datetime.fromtimestamp(next_run).strftime("%Y-%m-%d %H:%M:%S")
-    print(f"[scheduler] 已恢复定时任务: {cron}, 下次执行: {next_str}", flush=True)
+    print(log_text(f"[scheduler] 已恢复定时任务: {cron}, 下次执行: {next_str}"), flush=True)
 
 
 class ScrapeRequest(BaseModel):
@@ -1265,8 +1357,8 @@ async def set_lan_access(req: LanAccessRequest, request: Request):
             status_code=500,
         )
     _lan_restart_state.update({"running": True, "host": target_host, "started_at": time.time()})
-    print(f"[i] 面板切换了「向局域网开放」（{'开' if req.enabled else '关'}），"
-          f"服务将重启为 {target_host}:{port}", flush=True)
+    print(log_text(f"[i] 面板切换了「向局域网开放」（{'开' if req.enabled else '关'}），"
+          f"服务将重启为 {target_host}:{port}"), flush=True)
     asyncio.create_task(_exit_for_restart())   # 响应发完再退出，面板拿得到正常 200
     return {"ok": True, "restart_required": True, "restart": True,
             "public_closed": public_closed}
@@ -1463,7 +1555,9 @@ def _public_status_payload() -> dict:
 
 @control_router.get("/api/public")
 async def public_status():
-    return _public_status_payload()
+    # 这里要看隧道进程和配置文件，实测 1.5 秒；直接在请求里做会把整个服务卡住
+    # （其它请求跟着一起等），所以丢线程池。
+    return await asyncio.to_thread(_public_status_payload)
 
 
 @control_router.post("/api/public/mount")
@@ -1581,7 +1675,7 @@ def restore_public_access_on_startup() -> None:
     try:
         _cloudflared.restore_on_startup()
     except Exception as exc:                       # 起隧道失败不该拦住服务启动
-        print(f"[!] 公网隧道没能自动恢复（{exc}）")
+        print(log_text(f"[!] 公网隧道没能自动恢复（{exc}）"))
 
 
 # ── Notifications (Server酱 / sct.ftqq.com) ──
@@ -1703,22 +1797,56 @@ async def backfill_status():
         "done": _backfill_state["done"],
         "ok": _backfill_state["ok"],
         "failed": _backfill_state["failed"],
+        "skipped": _backfill_state.get("skipped", 0),
+        "exists": _backfill_state.get("exists", 0),
         "message": _backfill_state["message"],
         "started_at": _backfill_state["started_at"],
         "finished_at": _backfill_state["finished_at"],
         "paused": bool(_backfill_state.get("paused")),
+        "details": _backfill_state["details"].snapshot(),
     }
+
+
+@control_router.post("/api/media/backfill/stop")
+async def backfill_stop():
+    """「下载历史图片」这一节的停止按钮（转发资源也一起停，见 _stop_media_backfill）。"""
+    result = _stop_media_backfill()
+    active = _job_error_state.get("active")
+    if active and active.get("job") == JOB_MEDIA_IMAGES:
+        await resolve_job_error("stop", job=JOB_MEDIA_IMAGES)
+        return {"status": "stopped"}
+    return result
 
 
 @control_router.post("/api/media/backfill")
 async def backfill_start():
-    if _backfill_state["status"] == "running":
+    busy = _long_job_running() or {}
+    if busy.get("key") == "images":
         return JSONResponse({"error": "Backfill already running"}, status_code=409)
+    if busy:
+        return _queue_notice(busy, "下载历史图片", JOB_MEDIA_IMAGES)
     # Mark running synchronously before spawning so two rapid POSTs can't both
     # pass the 409 check (the coroutine sets it too, but that races).
     _backfill_state["status"] = "running"
     asyncio.create_task(_run_backfill())
     return {"status": "started"}
+
+
+#: 单条图片 / 表情最多等多久（秒）。超过就当这条失败、接着下一条。
+#: 有些地址会卡在域名解析或半截连接上一直不返回；没有这道闸，一条就能把整轮下载
+#: 钉在那里几个小时（2026-12-13 用户反馈「总是卡在这里」就是这么来的）。
+MEDIA_ITEM_TIMEOUT = 90.0
+
+
+async def _exec_media(func, *args, seconds: float = MEDIA_ITEM_TIMEOUT, **kwargs):
+    """在线程里跑一个下载函数，但**最多等 seconds 秒**。
+
+    超时只是不再等它（线程自己会慢慢退出来），调用方按「这条失败」记账、继续下一条。
+    额外的关键字参数原样传给 func（例如 created=[...]，用来分清新存 / 已有）。
+    """
+    loop = asyncio.get_running_loop()
+    future = loop.run_in_executor(None, lambda: func(*args, **kwargs))
+    return await asyncio.wait_for(future, timeout=seconds)
 
 
 async def _run_backfill():
@@ -1729,12 +1857,24 @@ async def _run_backfill():
     """
     _backfill_state.update({
         "status": "running", "total": 0, "done": 0, "ok": 0, "failed": 0,
+        "exists": 0, "skipped": 0,
         "message": "扫描数据库...", "started_at": time.time(), "finished_at": None,
         "paused": False, "stop": False,
     })
+    _backfill_state["details"].reset()
     start_job_error_run(JOB_MEDIA_IMAGES)
     failures: list[str] = []
     stopped = False
+    started = _media_log.start("下载历史图片")
+    #: 失败逐条写进「媒体与转写」那份日志，但一轮最多写这么多行：剩下的只在汇总里报总数。
+    logged_failures = [0]
+
+    def _log_failure(text: str) -> None:
+        logged_failures[0] += 1
+        if logged_failures[0] <= 200:
+            _media_log.write(text, tag="图片")
+        elif logged_failures[0] == 201:
+            _media_log.write("失败条目过多，后续不再逐条记录，请查看最终汇总", tag="图片")
 
     async def _note_failure(text: str) -> None:
         """One dialog per run: extra failed files only extend its detail."""
@@ -1751,6 +1891,7 @@ async def _run_backfill():
         # status='failed', not leave it stuck at 'running' (409 on every retry).
         from extractor.web_scraper import _save_emoji, _save_image
         from backend.database import get_db
+        from common import media_retry
 
         img_dir = paths.IMAGES_DIR
         emoji_dir = paths.EMOJI_DIR
@@ -1763,48 +1904,131 @@ async def _run_backfill():
             "WHERE msg_type IN (2, 3) "
             "AND (media_local_path IS NULL OR media_local_path = '')"
         ).fetchall()
-        _backfill_state["total"] = len(rows)
-        _backfill_state["message"] = f"待下载 {len(rows)} 条"
-
         loop = asyncio.get_event_loop()
         handled: set[str] = set()
+
+        def _row_origin(msg_type, url, raw):
+            """这条会拿哪个地址去下：返回 (地址, skey, origin_url)。"""
+            if msg_type != 3:
+                return (url or ""), None, ""
+            try:
+                data = json.loads(raw) if raw else {}
+                cj = json.loads(data.get("content_json") or "{}")
+            except Exception:
+                cj = {}
+            ru = cj.get("resource_url") or {}
+            origin = (ru.get("origin_url_list") or [None])[0] or ""
+            return origin, ru.get("skey"), origin
+
+        # 「试过、下不来」的记进 media_retry（403 就是签名过期，重试多少次都一样）。
+        # 先过一遍：以前就确认下不来的直接算「跳过」，不进这一轮的待办数，否则
+        # 面板上永远是「共 61 条 / 失败 61」，看着像每次都白下了同一个数。
+        media_retry.ensure_schema(conn)
+        retry_kind = "image"
+        pending = []
+        skipped = 0
         for msg_id, msg_type, url, raw in rows:
-            handled.add(msg_id)
+            source, skey, origin = _row_origin(msg_type, url, raw)
+            if source and media_retry.should_skip(conn, msg_id, retry_kind, source):
+                # 也算「这次已经处理过」：后面的「补图」别再数一遍，
+                # 否则面板上的跳过会是双份。
+                handled.add(msg_id)
+                skipped += 1
+                continue
+            pending.append((msg_id, msg_type, source, skey, origin))
+        if skipped:
+            _backfill_state["details"].bump("skip", skipped)
+        _backfill_state["total"] = len(pending)
+        _backfill_state["message"] = f"待下载记录 {len(pending)} 条"
+        tail = f"，另有 {skipped} 条此前已确认无法下载（跳过）" if skipped else ""
+        _media_log.write(
+            f"数据库中尚无本地文件的图片、表情共 {len(rows)} 条，"
+            f"本次需下载 {len(pending)} 条{tail}",
+            tag="图片",
+        )
+
+        for index, (msg_id, msg_type, source, skey, origin) in enumerate(pending, start=1):
             if not await _wait_while_job_paused(_backfill_state):
                 stopped = True
                 break
+            if msg_type == 2 and not source:
+                # 表情没记下载地址：交给后面的「补图」去载荷里找（它认得 url.url_list），
+                # 这里既不算成功也不算失败，免得每轮都多报几条。
+                _backfill_state["done"] += 1
+                continue
+            handled.add(msg_id)
             rel = None
+            # created 只在这次真的写盘后才有内容：文件本来就在磁盘上（比如库里的路径
+            # 丢了）时不能再算一次「成功」，否则每点一次都报同一个数。
+            created: list = []
             try:
                 if msg_type == 2:
-                    if url:
-                        rel = await loop.run_in_executor(None, _save_emoji, url, emoji_dir)
-                elif msg_type == 3:
-                    try:
-                        data = json.loads(raw) if raw else {}
-                        cj = json.loads(data.get("content_json") or "{}")
-                    except Exception:
-                        cj = {}
-                    ru = cj.get("resource_url") or {}
-                    skey = ru.get("skey")
-                    origin = (ru.get("origin_url_list") or [None])[0]
-                    if skey and origin:
-                        rel = await loop.run_in_executor(
-                            None, _save_image, origin, skey, str(msg_id), img_dir,
-                        )
+                    rel = await _exec_media(
+                        _save_emoji, source, emoji_dir, created=created)
+                elif skey and origin:
+                    rel = await _exec_media(
+                        _save_image, origin, skey, str(msg_id), img_dir,
+                        created=created,
+                    )
                 if rel:
                     conn.execute(
                         "UPDATE messages SET media_local_path = ? WHERE msg_id = ?",
                         (rel, msg_id),
                     )
                     conn.commit()
-                    _backfill_state["ok"] += 1
+                    media_retry.note_success(conn, msg_id, retry_kind)
+                    if created:
+                        _backfill_state["ok"] += 1
+                        _backfill_state["details"].add(msg_id, "ok")
+                    else:
+                        _backfill_state["exists"] += 1
+                        _backfill_state["details"].add(
+                            msg_id, "skip", "本地已有该文件，本次未下载")
                 else:
+                    # 连 skey / origin_url_list 都没有：采集时就没存下地址，永远补不回来；
+                    # 其它情况（密文坏了、下到空文件）只算临时失败，过几天再试。
+                    missing = msg_type == 3 and not (skey and origin)
+                    why = ("该记录没有可用的下载地址" if missing
+                           else "下载未成功（地址可能已过期）")
                     _backfill_state["failed"] += 1
-                    await _note_failure(f"{msg_id}: 缺少可用的下载地址")
+                    _backfill_state["details"].add(msg_id, "fail", why)
+                    _log_failure(f"{msg_id} 下载失败：{why}")
+                    media_retry.note_failure(
+                        conn, msg_id, retry_kind, signature=source,
+                        permanent=missing, reason=why,
+                    )
+                    conn.commit()
+                    await _note_failure(f"{msg_id}: {why}")
+            except asyncio.TimeoutError:
+                _backfill_state["failed"] += 1
+                _backfill_state["details"].add(
+                    msg_id, "fail", f"{int(MEDIA_ITEM_TIMEOUT)} 秒还没下完，超时",
+                )
+                _log_failure(
+                    f"{msg_id} 超时：{int(MEDIA_ITEM_TIMEOUT)} 秒没下完，先跳过它继续下一条"
+                )
+                media_retry.note_failure(
+                    conn, msg_id, retry_kind, signature=source, reason="下载超时",
+                )
+                conn.commit()
+                await _note_failure(f"{msg_id}: 下载超时")
             except Exception as e:
                 _backfill_state["failed"] += 1
+                _backfill_state["details"].add(msg_id, "fail", str(e))
+                _log_failure(f"{msg_id} 下载失败：{e}")
+                # 403 / 404 / 410 由 media_retry 自己判成永久失败，下一轮不再试
+                media_retry.note_failure(
+                    conn, msg_id, retry_kind, signature=source, exc=e,
+                )
+                conn.commit()
                 await _note_failure(f"{msg_id}: {e}")
             _backfill_state["done"] += 1
+            if index % 20 == 0 or index == len(pending):
+                _media_log.write(
+                    f"进度 {index}/{len(pending)}（新增保存 {_backfill_state['ok']} 个，"
+                    f"失败 {_backfill_state['failed']} 个，跳过 {skipped} 条）",
+                    tag="图片",
+                )
 
         from extractor.im_media import iter_message_bodies, materialize_bodies
 
@@ -1812,15 +2036,24 @@ async def _run_backfill():
         # 主线程碰它就会报 "SQLite objects created in a thread can only be used in
         # that same thread"）。这里只把结果行数带回来。
         def _materialize_forward_media(chunk):
-            done = 0
+            stats = {"new": 0, "exists": 0}
             for (raw,) in chunk:
-                done += len(materialize_bodies(list(iter_message_bodies(raw))))
-            return done
+                materialize_bodies(list(iter_message_bodies(raw)), stats=stats)
+            return stats
 
+        _backfill_state["message"] = "正在整理合并转发中的素材……"
+        _media_log.write(
+            "正在整理合并转发中的素材（此步骤需扫描全库，数据量较大时耗时数分钟）", tag="图片"
+        )
         forward_rows = list(conn.execute(
             "SELECT raw_data FROM messages WHERE raw_data LIKE '%aweType%13600%' "
             "OR raw_data LIKE '%forwarded_bodies%'"
         ))
+        _media_log.write(
+            f"含素材的合并转发记录共 {len(forward_rows)} 条，开始逐条解析", tag="图片"
+        )
+        forward_ready = 0
+        forward_existing = 0
         for start in range(0, len(forward_rows), 25):
             if not await _wait_while_job_paused(_backfill_state):
                 stopped = True
@@ -1830,10 +2063,21 @@ async def _run_backfill():
             materialized = await loop.run_in_executor(
                 None, lambda part=chunk: _materialize_forward_media(part),
             )
-            _backfill_state["ok"] += materialized
-            _backfill_state["done"] += materialized
-            # 分母也跟着涨：合并转发里内嵌的图也算这一轮的活儿。
-            _backfill_state["total"] += materialized
+            # 这一步是「把合并转发里的图补齐」：新下下来的和本来就在本地的分开数。
+            # 只把新存下来的算「成功」，否则面板上永远是「成功 435、其实一张都没下」。
+            forward_ready += materialized["new"]
+            forward_existing += materialized["exists"]
+            _media_log.write(
+                f"合并转发记录已处理 {min(start + 25, len(forward_rows))}/{len(forward_rows)} 条，"
+                f"本批新增保存 {materialized['new']} 个，本地已有 {materialized['exists']} 个",
+                tag="图片",
+            )
+        if forward_ready or forward_existing:
+            _media_log.write(
+                f"合并转发中的素材：新增保存 {forward_ready} 个，"
+                f"此前已保存 {forward_existing} 个（不重复计入新增）",
+                tag="图片",
+            )
 
         # 「小火人」表情（aweType=519，旧版本落成了普通消息）与卡片自带的图
         # （群邀请卡群头像、豆包卡封面）：地址还在旧载荷里，顺着补一次下载。
@@ -1853,11 +2097,21 @@ async def _run_backfill():
                 def on_progress(index, partial):
                     _backfill_state["done"] += 1
 
-                # force=True：手动点的「下载历史图片」要真的全部重试一遍，
-                # 不理会「以前补不下来」的记录（自动采集收尾才跳过那些）。
+                # force=False：以前已经确认「链接过期、补不下来」的，这次不再白跑一遍。
+                # 以前这里写的是 True，于是每点一次「下载历史图片」都要把上千条死链接
+                # 重新下一遍（一两个小时），最后只甩一句「失败 2023」——用户 2026-12-13
+                # 反馈的就是这个。地址换过（签名变了）的那些照样会重试，判断见
+                # common/media_retry.should_skip 的签名比较。
+                def on_item(msg_id, status, reason):
+                    # 上千条「链接过期」的跳过只记数，不逐条占面板的位置。
+                    if status == "skip":
+                        _backfill_state["details"].bump("skip", 1)
+                    else:
+                        _backfill_state["details"].add(msg_id, status, reason)
+
                 return backfill_media(
                     own, on_progress=on_progress, on_total=on_total,
-                    exclude=handled, force=True,
+                    exclude=handled, force=False, on_item=on_item,
                 )
             finally:
                 own.close()
@@ -1866,20 +2120,47 @@ async def _run_backfill():
         # total 已经在 on_total 里加过了，这里只收结果；再加一次分母就重复了。
         _backfill_state["ok"] += legacy["ok"]
         _backfill_state["failed"] += legacy["failed"]
+        # 以前确认下不来的（链接过期 / 没地址）不再重试，单独记一个数：面板上说
+        # 「跳过」，别把它混进「失败」，否则每轮都像刚坏了一大片。
+        # 跳过 = 主循环预扫时按地址放弃的 + 补图那边以前确认过的
+        _backfill_state["skipped"] = int(legacy.get("skipped") or 0) + skipped
+        if _backfill_state["skipped"]:
+            _media_log.write(
+                f"跳过 {_backfill_state['skipped']} 条此前已确认无法下载的记录"
+                f"（链接过期或无有效地址）",
+                tag="图片",
+            )
 
         conn.close()
 
         if stopped:
             _backfill_state["status"] = "idle"
             _backfill_state["message"] = (
-                f"已停止: 成功 {_backfill_state['ok']}，失败 {_backfill_state['failed']}"
+                f"已停止：新增保存 {_backfill_state['ok']} 个，失败 {_backfill_state['failed']} 个，"
+                f"跳过 {_backfill_state['skipped']} 条"
+            )
+            _media_log.finish(
+                "下载历史图片（手动停止）",
+                f"新增保存 {_backfill_state['ok']} 个，失败 {_backfill_state['failed']} 个，"
+                f"跳过 {_backfill_state['skipped']} 条",
+                started,
             )
         else:
             _backfill_state["status"] = "completed"
-            _backfill_state["message"] = f"完成: 成功 {_backfill_state['ok']}，失败 {_backfill_state['failed']}"
+            _backfill_state["message"] = (
+                f"完成：新增保存 {_backfill_state['ok']} 个，失败 {_backfill_state['failed']} 个，"
+                f"跳过 {_backfill_state['skipped']} 条"
+            )
+            _media_log.finish(
+                "下载历史图片",
+                f"新增保存 {_backfill_state['ok']} 个，失败 {_backfill_state['failed']} 个，"
+                f"跳过 {_backfill_state['skipped']} 条",
+                started,
+            )
     except Exception as e:
         _backfill_state["status"] = "failed"
-        _backfill_state["message"] = f"错误: {e}"
+        _backfill_state["message"] = f"错误：{e}"
+        _media_log.finish("下载历史图片（出错）", str(e), started)
         await raise_job_error(
             JOB_MEDIA_IMAGES,
             f"[-] 下载历史图片失败: {e}",
@@ -1906,18 +2187,38 @@ async def forward_media_status():
         "failed": _forward_media_state["failed"],
         "video_total": _forward_media_state["video_total"],
         "video_ok": _forward_media_state["video_ok"],
+        "video_skipped": _forward_media_state.get("video_skipped", 0),
         "video_fail": _forward_media_state["video_fail"],
+        # 「本次新增保存资源 N 个」= 图片 / 表情 / 封面 + 视频；只数这次真正写下来的文件。
+        # existing 是本地早就有的（以前它被混进 resources，于是每点一次都是同一个数）。
+        "resources": _forward_media_state.get("resources", 0),
+        "existing": _forward_media_state.get("exists", 0),
         "message": _forward_media_state["message"],
         "started_at": _forward_media_state["started_at"],
         "finished_at": _forward_media_state["finished_at"],
         "paused": bool(_forward_media_state.get("paused")),
+        "details": _forward_media_state["details"].snapshot(),
     }
+
+
+@control_router.post("/api/media/forward/backfill/stop")
+async def forward_media_backfill_stop():
+    """「下载转发聊天记录历史资源」这一节的停止按钮。"""
+    result = _stop_forward_media_backfill()
+    active = _job_error_state.get("active")
+    if active and active.get("job") == JOB_MEDIA_IMAGES:
+        await resolve_job_error("stop", job=JOB_MEDIA_IMAGES)
+        return {"status": "stopped"}
+    return result
 
 
 @control_router.post("/api/media/forward/backfill")
 async def forward_media_backfill_start():
-    if _forward_media_state["status"] == "running":
+    busy = _long_job_running() or {}
+    if busy.get("key") == "forward":
         return JSONResponse({"error": "forward media backfill already running"}, status_code=409)
+    if busy:
+        return _queue_notice(busy, "下载转发聊天记录历史资源", JOB_MEDIA_IMAGES)
     # 先置状态再起任务，避免两次快速点击都过了 409 检查。
     _forward_media_state["status"] = "running"
     asyncio.create_task(_run_forward_media_backfill())
@@ -1927,27 +2228,48 @@ async def forward_media_backfill_start():
 async def _run_forward_media_backfill():
     """把合并转发卡片里内嵌消息的图片/表情下载到本地（已有的文件直接跳过）。"""
     _forward_media_state.update({
-        "status": "running", "total": 0, "done": 0, "ok": 0, "failed": 0,
-        "video_total": 0, "video_ok": 0, "video_fail": 0,
-        "message": "扫描转发聊天记录...", "started_at": time.time(),
+        "status": "running", "total": 0, "done": 0, "ok": 0, "exists": 0,
+        "failed": 0, "resources": 0,
+        "video_total": 0, "video_ok": 0, "video_skipped": 0, "video_fail": 0,
+        "message": "正在扫描合并转发记录……", "started_at": time.time(),
         "finished_at": None, "paused": False, "stop": False,
     })
+    _forward_media_state["details"].reset()
+    started = _media_log.start("下载转发聊天记录历史资源")
     start_job_error_run(JOB_MEDIA_IMAGES)
     loop = asyncio.get_running_loop()
     stopped = False
 
-    def _materialize(chunk):
+    def _materialize(chunk, start_at=0):
         from extractor.im_media import materialize_forward_card
 
-        cards = saved = 0
-        for raw in chunk:
+        cards = new = existing = 0
+        for offset, raw in enumerate(chunk):
+            label = f"转发记录 #{start_at + offset + 1}"
             try:
                 got = materialize_forward_card(raw)
-            except Exception:
+            except Exception as e:
+                # 记下是哪一条解不开，别让整批悄悄跳过。
+                _forward_media_state["details"].add(label, "fail", str(e))
                 continue
             cards += 1
-            saved += got["saved"]
-        return {"cards": cards, "saved": saved}
+            new += got["new"]
+            existing += got["existing"]
+            if got["new"]:
+                _forward_media_state["details"].add(
+                    label, "ok", f"新增保存素材 {got['new']} 个",
+                )
+            elif got["existing"]:
+                # 这条的资源以前就存好了：算「跳过」，不算「存下」，否则每轮都是同一个数。
+                _forward_media_state["details"].add(
+                    label, "skip",
+                    f"素材此前已保存（{got['existing']} 个），本次无新增文件",
+                )
+            else:
+                _forward_media_state["details"].add(
+                    label, "skip", "该记录中无可下载的素材",
+                )
+        return {"cards": cards, "new": new, "existing": existing}
 
     try:
         from backend.database import get_db
@@ -1961,7 +2283,7 @@ async def _run_forward_media_backfill():
         finally:
             conn.close()
         _forward_media_state["total"] = len(rows)
-        _forward_media_state["message"] = f"待处理 {len(rows)} 条转发记录"
+        _forward_media_state["message"] = f"待处理合并转发记录 {len(rows)} 条"
         for start in range(0, len(rows), 20):
             if _forward_media_state.get("stop"):
                 stopped = True
@@ -1970,12 +2292,15 @@ async def _run_forward_media_backfill():
                 stopped = True
                 break
             chunk = rows[start:start + 20]
-            got = await loop.run_in_executor(None, lambda part=chunk: _materialize(part))
+            got = await loop.run_in_executor(
+                None, lambda part=chunk, begin=start: _materialize(part, begin),
+            )
             _forward_media_state["done"] += got["cards"]
-            _forward_media_state["ok"] += got["saved"]
+            _forward_media_state["ok"] += got["new"]
+            _forward_media_state["exists"] += got["existing"]
             _forward_media_state["message"] = (
                 f"已处理 {_forward_media_state['done']} / {_forward_media_state['total']} 条，"
-                f"本地已有附件 {_forward_media_state['ok']} 个"
+                f"新增保存资源 {_forward_media_state['ok']} 个"
             )
 
         # 第二段：原视频与实况图的小视频。签名地址要在登录态里换，交给视频那条线，
@@ -1983,14 +2308,22 @@ async def _run_forward_media_backfill():
         if not stopped and not _forward_media_state.get("stop"):
             from extractor.video_downloader import JobStopped, backfill as video_backfill
 
-            _forward_media_state["message"] = "正在解析转发记录里的视频地址..."
+            _forward_media_state["message"] = "正在解析合并转发记录中的视频地址……"
 
             def _video_progress(p):
                 total = p.get("total") or _forward_media_state["video_total"]
                 _forward_media_state["video_total"] = total
+                item = p.get("item") or {}
+                if item.get("id"):
+                    _forward_media_state["details"].add(
+                        f"视频 {item['id']}",
+                        item.get("status") or "ok",
+                        item.get("reason") or "",
+                    )
+                _forward_media_state["video_skipped"] = int(p.get("skipped") or 0)
                 _forward_media_state["message"] = (
-                    f"视频: 成功 {p.get('ok', 0)}，失败 {p.get('fail', 0)}，"
-                    f"跳过 {p.get('skipped', 0)} / {total}"
+                    f"视频：新增保存 {p.get('ok', 0)} 个，失败 {p.get('fail', 0)} 个，"
+                    f"本地已有 {p.get('skipped', 0)} 个，共 {total} 个"
                 )
 
             async def _video_gate():
@@ -2007,12 +2340,14 @@ async def _run_forward_media_backfill():
             )
             _forward_media_state["video_total"] = videos.get("total", 0)
             _forward_media_state["video_ok"] = videos.get("ok", 0)
+            _forward_media_state["video_skipped"] = videos.get("skipped", 0)
             _forward_media_state["video_fail"] = videos.get("fail", 0)
             if videos.get("total") and not (videos.get("ok") or videos.get("fail")):
-                _forward_media_state["message"] = "视频没下到：可能需要重新登录抖音后再试"
+                _forward_media_state["message"] = "视频下载未成功，可能需要重新登录抖音后重试"
     except Exception as e:
         _forward_media_state["status"] = "failed"
-        _forward_media_state["message"] = f"错误: {e}"
+        _forward_media_state["message"] = f"错误：{e}"
+        _media_log.finish("下载转发聊天记录历史资源（出错）", str(e), started)
         await raise_job_error(
             JOB_MEDIA_IMAGES,
             f"[-] 下载转发记录资源失败: {e}",
@@ -2020,12 +2355,43 @@ async def _run_forward_media_backfill():
         )
     else:
         _forward_media_state["status"] = "idle" if stopped else "completed"
+        # 一句话说清「存下多少资源」：图片 / 表情 / 封面小图 / 视频都算资源，
+        # 不再只提视频成功数（用户 2026-12-13 反馈那样看不明白到底存下来什么）。
+        attachments = int(_forward_media_state["ok"] or 0)
+        existing = int(_forward_media_state.get("exists") or 0)
+        videos_ok = int(_forward_media_state["video_ok"] or 0)
+        videos_skipped = int(_forward_media_state.get("video_skipped") or 0)
+        videos_fail = int(_forward_media_state["video_fail"] or 0)
+        resources = attachments + videos_ok
+        _forward_media_state["resources"] = resources
+        done_cards = int(_forward_media_state["done"] or 0)
+        if resources:
+            summary = f"共处理转发记录 {done_cards} 条，本次新增保存资源 {resources} 个"
+            if videos_ok:
+                summary += (
+                    f"（其中图片、表情与封面 {attachments} 个，视频 {videos_ok} 个）"
+                )
+        elif existing or videos_skipped:
+            summary = (
+                f"共处理转发记录 {done_cards} 条，本次无新增文件："
+                f"相关资源此前已保存（{existing + videos_skipped} 个）"
+            )
+        else:
+            summary = f"共处理转发记录 {done_cards} 条，未发现可下载的资源"
+        extra = []
+        # 只有「本次确实存了新增文件」时才补一句「另有 N 个资源此前已保存」；否则上面那句
+        # 已经说清楚了，重复两遍反而看不懂。
+        if resources and (existing or videos_skipped):
+            extra.append(f"另有 {existing + videos_skipped} 个资源此前已保存")
+        if videos_fail:
+            extra.append(f"{videos_fail} 个视频下载失败")
+        if extra:
+            summary += "；" + "，".join(extra)
         _forward_media_state["message"] = (
-            f"已停止: 处理 {_forward_media_state['done']} 条"
-            if stopped else
-            f"完成: 处理 {_forward_media_state['done']} 条转发记录，"
-            f"附件 {_forward_media_state['ok']} 个；视频成功 {_forward_media_state['video_ok']}，"
-            f"失败 {_forward_media_state['video_fail']}，共 {_forward_media_state['video_total']}"
+            f"已停止：{summary}" if stopped else f"完成：{summary}"
+        )
+        _media_log.finish(
+            "下载转发聊天记录历史资源", _forward_media_state["message"], started,
         )
     finally:
         _forward_media_state["finished_at"] = time.time()
@@ -2048,6 +2414,7 @@ async def video_backfill_status():
         "started_at": _video_backfill_state["started_at"],
         "finished_at": _video_backfill_state["finished_at"],
         "paused": bool(_video_backfill_state.get("paused")),
+        "details": _video_backfill_state["details"].snapshot(),
     }
 
 
@@ -2080,13 +2447,42 @@ def _count_pending_videos() -> int:
         conn.close()
 
 
+#: 旧数字最多还能用多久（秒）：超过就宁可等一次现算，也不一直显示陈年数字。
+_VIDEO_PENDING_MAX_AGE = 3600.0
+
+#: 后台重算有没有在跑（避免每次轮询都再开一个线程）。
+_video_pending_refreshing = False
+
+
+def _refresh_video_pending() -> None:
+    """后台重算一次待下载条数，算完换掉缓存（不占请求的那条线）。"""
+    global _video_pending_cache, _video_pending_refreshing
+    try:
+        _video_pending_cache = (time.time(), _count_pending_videos())
+    except Exception:                       # 扫库出错就保留旧数字，下次再试
+        pass
+    finally:
+        _video_pending_refreshing = False
+
+
 def _video_pending_count() -> int:
-    """缓存里的「待下载视频条数」；没算过或过期了才现算（在线程池里跑）。"""
-    global _video_pending_cache
+    """缓存的「待下载视频条数」。
+
+    扫一遍整表要 5 秒以上。过期了也先把旧数字给出去，重算丢到后台线程 —— 面板
+    打开就有数字可显示，不会因为这条统计把整个服务一起拖慢。
+    """
+    global _video_pending_cache, _video_pending_refreshing
     with _video_pending_lock:
-        if _video_pending_cache is not None:
-            stamp, count = _video_pending_cache
-            if time.time() - stamp < _VIDEO_PENDING_TTL:
+        cached = _video_pending_cache
+        if cached is not None:
+            stamp, count = cached
+            age = time.time() - stamp
+            if age < _VIDEO_PENDING_TTL:
+                return count
+            if age < _VIDEO_PENDING_MAX_AGE:
+                if not _video_pending_refreshing:
+                    _video_pending_refreshing = True
+                    Thread(target=_refresh_video_pending, daemon=True).start()
                 return count
         count = _count_pending_videos()
         _video_pending_cache = (time.time(), count)
@@ -2099,17 +2495,54 @@ def _forget_video_pending() -> None:
     _video_pending_cache = None
 
 
+def _video_pending_payload() -> dict:
+    """面板要的「待下载视频条数」：算好了就给数字，还没算就给个「正在算」。
+
+    第一次算要扫整张 messages 表（大库实测十秒上下），所以不在请求里等：直接起一个
+    后台线程去算，这一轮先回 ready=False，面板过一会儿再来问。
+    """
+    global _video_pending_refreshing
+    with _video_pending_lock:
+        cached = _video_pending_cache
+        if cached is not None:
+            stamp, count = cached
+            age = time.time() - stamp
+            if age >= _VIDEO_PENDING_TTL and age < _VIDEO_PENDING_MAX_AGE \
+                    and not _video_pending_refreshing:
+                _video_pending_refreshing = True
+                Thread(target=_refresh_video_pending, daemon=True).start()
+            return {"pending": count, "ready": True}
+        if not _video_pending_refreshing:
+            _video_pending_refreshing = True
+            Thread(target=_refresh_video_pending, daemon=True).start()
+    return {"pending": 0, "ready": False}
+
+
 @control_router.get("/api/media/videos/pending")
 async def video_backfill_pending():
     # Reuse the same Python filter as the backfill itself so the count matches
     # what will actually be processed (excludes text replies that quote a video).
-    return {"pending": await asyncio.to_thread(_video_pending_count)}
+    return await asyncio.to_thread(_video_pending_payload)
+
+
+@control_router.post("/api/media/videos/backfill/stop")
+async def video_backfill_stop():
+    """「下载历史视频」这一节的停止按钮。"""
+    result = _stop_video_backfill()
+    active = _job_error_state.get("active")
+    if active and active.get("job") == JOB_MEDIA_VIDEOS:
+        await resolve_job_error("stop", job=JOB_MEDIA_VIDEOS)
+        return {"status": "stopped"}
+    return result
 
 
 @control_router.post("/api/media/videos/backfill")
 async def video_backfill_start():
-    if _video_backfill_state["status"] == "running":
+    busy = _long_job_running() or {}
+    if busy.get("key") == "videos":
         return JSONResponse({"error": "video backfill already running"}, status_code=409)
+    if busy:
+        return _queue_notice(busy, "下载历史视频", JOB_MEDIA_VIDEOS)
     # Mark running synchronously before spawning to avoid the check-then-act race.
     _video_backfill_state["status"] = "running"
     asyncio.create_task(_run_video_backfill())
@@ -2123,8 +2556,11 @@ async def _run_video_backfill():
         "started_at": time.time(), "finished_at": None,
         "paused": False, "stop": False,
     })
+    _video_backfill_state["details"].reset()
     start_job_error_run(JOB_MEDIA_VIDEOS)
     failures = {"count": 0}
+    started = _media_log.start("下载历史视频")
+    _last_logged = [0]
 
     def _cb(p):
         _video_backfill_state["total"] = p.get("total", _video_backfill_state["total"])
@@ -2137,9 +2573,27 @@ async def _run_video_backfill():
         )
         cur = p.get("current", "")
         _video_backfill_state["message"] = (
-            f"已下载 {_video_backfill_state['ok']}，失败 {_video_backfill_state['failed']}，"
-            f"跳过 {_video_backfill_state['skipped']} / {_video_backfill_state['total']}（{cur[-12:] if cur else ''}）"
+            f"新增保存 {_video_backfill_state['ok']} 个，失败 {_video_backfill_state['failed']} 个，"
+            f"跳过 {_video_backfill_state['skipped']} 个，共 {_video_backfill_state['total']} 个（{cur[-12:] if cur else ''}）"
         )
+        # 每 10 条往「媒体与转写」写一行进度：视频一条要几十秒，不写日志就像卡住了。
+        done_now = _video_backfill_state["done"]
+        if done_now - _last_logged[0] >= 10:
+            _last_logged[0] = done_now
+            _media_log.write(
+                f"进度 {done_now}/{_video_backfill_state['total']}"
+                f"（新增保存 {_video_backfill_state['ok']} 个，失败 {_video_backfill_state['failed']} 个，"
+                f"跳过 {_video_backfill_state['skipped']} 个）",
+                tag="视频",
+            )
+        # 逐条明细：面板上能看到具体哪个视频没下到、为什么。
+        item = p.get("item") or {}
+        if item.get("id"):
+            _video_backfill_state["details"].add(
+                f"视频 {item['id']}",
+                item.get("status") or "ok",
+                item.get("reason") or "",
+            )
         # A new failed video pauses the job and reports it once per run.
         if fail > failures["count"]:
             failures["count"] = fail
@@ -2169,23 +2623,35 @@ async def _run_video_backfill():
         if result.get("stopped") or _video_backfill_state.get("stop"):
             _video_backfill_state["status"] = "idle"
             _video_backfill_state["message"] = (
-                f"已停止：成功 {result['ok']}，失败 {result['fail']}，跳过 {result['skipped']}"
+                f"已停止：新增保存 {result['ok']} 个，失败 {result['fail']} 个，跳过 {result['skipped']} 个"
+            )
+            _media_log.finish(
+                "下载历史视频（手动停止）",
+                f"新增保存 {result['ok']} 个，失败 {result['fail']} 个，跳过 {result['skipped']} 个",
+                started,
             )
         else:
             _video_backfill_state["status"] = "completed"
             _video_backfill_state["message"] = (
-                f"完成：成功 {result['ok']}，失败 {result['fail']}，跳过 {result['skipped']} / {result['total']}"
+                f"完成：新增保存 {result['ok']} 个，失败 {result['fail']} 个，跳过 {result['skipped']} 个，共 {result['total']} 个"
+            )
+            _media_log.finish(
+                "下载历史视频",
+                f"新增保存 {result['ok']} 个，失败 {result['fail']} 个，"
+                f"跳过 {result['skipped']} 个，共 {result['total']} 个",
+                started,
             )
             if result.get("total") and not (result.get("ok") or result.get("fail") or result.get("skipped")):
                 # Nothing happened at all — usually "not logged in".
                 await raise_job_error(
                     JOB_MEDIA_VIDEOS,
-                    "[-] 视频下载没有成功任何一条（可能未登录或链接已失效）",
+                    "[-] 本次没有任何视频下载成功（可能未登录或链接已失效）",
                     _video_backfill_state["message"],
                 )
     except Exception as e:
         _video_backfill_state["status"] = "failed"
-        _video_backfill_state["message"] = f"错误: {e}"
+        _video_backfill_state["message"] = f"错误：{e}"
+        _media_log.finish("下载历史视频（出错）", str(e), started)
         await raise_job_error(
             JOB_MEDIA_VIDEOS,
             f"[-] 下载历史视频失败: {e}",
@@ -2197,6 +2663,19 @@ async def _run_video_backfill():
         _video_backfill_state["stop"] = False
         # 刚补过一轮，「待下载条数」肯定变了：别让面板还显示缓存里那个旧数字
         _forget_video_pending()
+
+
+@control_router.get("/i18n.js")
+async def panel_i18n_js():
+    """面板词典：把 common/i18n 里的面板文案发给页面，改词典刷新即生效。"""
+    body = "window.__PANEL_I18N__ = " + json.dumps(
+        _i18n.panel_payload(), ensure_ascii=False
+    ) + ";"
+    return Response(
+        content=body,
+        media_type="application/javascript; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @control_router.get("", response_class=HTMLResponse)
@@ -2253,6 +2732,14 @@ async def panel_status():
         "job_error": {
             "active": _public_job_error(),
             "alerts": _public_job_alerts(),
+        },
+        # 三个媒体/转写任务的状态：面板据此把「所有」长任务的开始按钮一起灰掉
+        # （同一时间只允许一个，后端也只放行一个，拦下的会弹「正在排队」）。
+        "media_jobs": {
+            "images": _backfill_state.get("status"),
+            "forward": _forward_media_state.get("status"),
+            "videos": _video_backfill_state.get("status"),
+            "refresh": _discover_state.get("status"),
         },
         "export": {
             "status": _export_state["status"],
@@ -3127,7 +3614,7 @@ async def restore_update_schedule_on_startup() -> None:
     next_run = _update_schedule_state.get("next_run")
     when = datetime.fromtimestamp(next_run).strftime("%Y-%m-%d %H:%M:%S") if next_run else "?"
     print(
-        f"[scheduler] 已恢复定时检查更新: {_update_schedule_text()}, 下次检查: {when}",
+        log_text(f"[scheduler] 已恢复定时检查更新: {_update_schedule_text()}, 下次检查: {when}"),
         flush=True,
     )
 
@@ -3236,7 +3723,7 @@ def _write_update_done_record(payload: dict) -> bool:
             json.dump(payload, handle, ensure_ascii=False)
     except (OSError, TypeError, ValueError) as exc:
         # 记不下来只是「重启后少弹一个提示」，绝不该影响更新与重启本身
-        print(f"[!] 写不下更新完成记录（重启后不会弹提示）: {exc}", flush=True)
+        print(log_text(f"[!] 写不下更新完成记录（重启后不会弹提示）: {exc}"), flush=True)
         return False
     return True
 
@@ -3276,7 +3763,7 @@ async def restore_update_done_notice_on_startup() -> None:
         with open(UPDATE_DONE_PATH, encoding="utf-8") as handle:
             payload = json.load(handle)
     except (OSError, ValueError) as exc:
-        print(f"[!] 读不下更新完成记录（跳过这次提示）: {exc}", flush=True)
+        print(log_text(f"[!] 读不下更新完成记录（跳过这次提示）: {exc}"), flush=True)
         _remove_update_done_record()
         return
     _remove_update_done_record()
@@ -3289,8 +3776,8 @@ async def restore_update_done_notice_on_startup() -> None:
         _update_done_detail(payload),
     )
     print(
-        f"[i] 已弹出「更新完成」提示"
-        f"（v{payload.get('from_version') or '?'} → v{to_version}）",
+        log_text(f"[i] 已弹出「更新完成」提示"
+        f"（v{payload.get('from_version') or '?'} → v{to_version}）"),
         flush=True,
     )
 
@@ -3362,7 +3849,7 @@ def _spawn_restart_helper(host: str, port: int, *, build_frontend: bool = False)
     ``npm run build``，再把服务起回来（见 tools/restart_server.py）。
     """
     if not os.path.exists(_RESTART_SCRIPT):
-        print(f"[!] 找不到自动重启脚本：{_RESTART_SCRIPT}", flush=True)
+        print(log_text(f"[!] 找不到自动重启脚本：{_RESTART_SCRIPT}"), flush=True)
         return False
     command = [
         sys.executable, "-u", _RESTART_SCRIPT,
@@ -3377,7 +3864,7 @@ def _spawn_restart_helper(host: str, port: int, *, build_frontend: bool = False)
         os.makedirs(os.path.dirname(RESTART_LOG_PATH), exist_ok=True)
         handle = open(RESTART_LOG_PATH, "ab", buffering=0)
     except OSError as exc:
-        print(f"[!] 打不开重启日志 {RESTART_LOG_PATH}: {exc}", flush=True)
+        print(log_text(f"[!] 打不开重启日志 {RESTART_LOG_PATH}: {exc}"), flush=True)
         return False
     try:
         subprocess.Popen(
@@ -3389,11 +3876,11 @@ def _spawn_restart_helper(host: str, port: int, *, build_frontend: bool = False)
             **_detached_popen_flags(),
         )
     except OSError as exc:
-        print(f"[!] 启动自动重启脚本失败: {exc}", flush=True)
+        print(log_text(f"[!] 启动自动重启脚本失败: {exc}"), flush=True)
         return False
     finally:
         handle.close()
-    print(f"[i] 已启动自动重启助手（等本进程退出后重新拉起 {host}:{port}）", flush=True)
+    print(log_text(f"[i] 已启动自动重启助手（等本进程退出后重新拉起 {host}:{port}）"), flush=True)
     return True
 
 
@@ -3406,7 +3893,7 @@ def _request_process_exit() -> None:
     try:
         signal.raise_signal(signal.SIGINT)
     except Exception as exc:                      # 平台少见，兜底走硬退
-        print(f"[!] 通知进程退出失败（{exc}），稍后强制退出", flush=True)
+        print(log_text(f"[!] 通知进程退出失败（{exc}），稍后强制退出"), flush=True)
 
 
 def _force_exit() -> None:
@@ -3422,10 +3909,10 @@ def _force_exit() -> None:
 async def _exit_for_restart() -> None:
     """把控制权交给助手：发 Ctrl+C 让 uvicorn 优雅退出，退不掉就硬退。"""
     await asyncio.sleep(_RESTART_EXIT_DELAY)
-    print("[i] 正在自动重启服务（新进程起来后本进程退出）", flush=True)
+    print(log_text("[i] 正在自动重启服务（新进程起来后本进程退出）"), flush=True)
     _request_process_exit()
     await asyncio.sleep(_RESTART_FORCE_EXIT_DELAY)
-    print("[!] 优雅退出超时，强制退出（新服务已经在等端口）", flush=True)
+    print(log_text("[!] 优雅退出超时，强制退出（新服务已经在等端口）"), flush=True)
     _force_exit()
 
 
@@ -3550,7 +4037,7 @@ def _start_update_task(check: dict, *, want_restart: bool, notify: bool) -> dict
     if want_restart:
         address = _server_cli_address()
         if address is None:
-            print("[i] 检测到 --reload（开发模式），uvicorn 会自己重载，不自动重启", flush=True)
+            print(log_text("[i] 检测到 --reload（开发模式），uvicorn 会自己重载，不自动重启"), flush=True)
         else:
             restart = {"host": address[0], "port": address[1]}
     _update_state.update({
@@ -3660,8 +4147,11 @@ async def update_stop():
 
 @control_router.post("/api/scrape")
 async def start_scrape(req: ScrapeRequest):
-    if _scrape_state["status"] == "running":
+    busy = _long_job_running() or {}
+    if busy.get("key") == "scrape":
         return JSONResponse({"error": "Scrape already running"}, status_code=409)
+    if busy:
+        return _queue_notice(busy, "采集", JOB_SCRAPE)
 
     probe = await _probe_login_state()
     if not probe["has_cookies"]:
@@ -3710,8 +4200,11 @@ async def start_scrape(req: ScrapeRequest):
 @control_router.post("/api/voice-transcriptions/backfill")
 async def start_voice_backfill(req: VoiceBackfillRequest | None = None):
     """Start a local-DB voice backfill without fetching chat history again."""
-    if _scrape_state["status"] == "running":
+    busy = _long_job_running() or {}
+    if busy.get("key") == "voice":
         return JSONResponse({"error": "Scrape already running"}, status_code=409)
+    if busy:
+        return _queue_notice(busy, "语音转写补充", JOB_VOICE)
 
     conversations = list((req.conversations if req else None) or [])
     cmd = [sys.executable, "-u", "extract.py", "--transcribe-voices"]
@@ -3738,10 +4231,12 @@ async def _run_scrape(cmd, *, log_path=None, job_kind="scrape"):
     job = _scrape_job_kind(job_kind)
     log_path = log_path or LOG_PATH
     watch = _new_log_watch_state()
+    voice_started = _media_log.start("语音转写补充") if job_kind == "voice_backfill" else None
     _scrape_state["stopped"] = False
     await _resume_job(job)          # in case a stale dialog left it frozen
     start_job_error_run(job)        # per-file failures merge per run
     watcher = None
+    mirror = None
     try:
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
         with open(log_path, "w", encoding="utf-8", newline="") as log_file:
@@ -3758,6 +4253,10 @@ async def _run_scrape(cmd, *, log_path=None, job_kind="scrape"):
             watcher = asyncio.create_task(
                 _watch_scrape_log(log_path, job_kind, watch)
             )
+            if job_kind == "voice_backfill":
+                # 子进程把过程写进 voice_transcription.log；这里同时抄一份到
+                # 「媒体与转写」，面板一处就能看全三件长活儿。
+                mirror = asyncio.create_task(_mirror_voice_log(log_path))
             await proc.wait()
 
         if _scrape_state.get("stopped"):
@@ -3785,12 +4284,22 @@ async def _run_scrape(cmd, *, log_path=None, job_kind="scrape"):
                 await watcher           # 等它退场，免得留下没跑完的任务
             except asyncio.CancelledError:
                 pass
+        if mirror is not None:
+            mirror.cancel()
+            try:
+                await mirror
+            except asyncio.CancelledError:
+                pass
         # 进程退出前最后写下的几行，watcher 往往还没来得及读：收尾补扫一遍，
         # 这样「日志里的错误行」和「退出码」不会为同一件事弹两个框。
         try:
             await _report_new_scrape_errors(log_path, job_kind, watch)
         except asyncio.CancelledError:
             pass
+        if job_kind == "voice_backfill":
+            _media_log.finish(
+                "语音转写补充", _scrape_state.get("message") or "", voice_started,
+            )
         _scrape_state["finished_at"] = time.time()
         _scrape_state["process"] = None
         _scrape_state["paused"] = False
@@ -3887,6 +4396,14 @@ def localize_utc_stamps(text: str) -> str:
     return "".join(out)
 
 
+async def _mirror_voice_log(source_path: str) -> None:
+    """把语音转写子进程的日志抄一份进「媒体与转写」（面板一处看全三件事）。"""
+    offset = 0
+    while True:
+        await asyncio.sleep(2.0)
+        offset = _media_log.tail_into(source_path, offset, "语音转写")
+
+
 def _log_file(name: str) -> str | None:
     """「日志」页上的名字 → 日志文件路径；不认识的名字返回 None。
 
@@ -3895,7 +4412,7 @@ def _log_file(name: str) -> str | None:
     打开，绝不能让它读这台机器上的任意文件。
     """
     return {"server": SERVER_LOG_PATH, "restart": RESTART_LOG_PATH,
-            "public": PUBLIC_LOG_PATH}.get(str(name))
+            "public": PUBLIC_LOG_PATH, "media": paths.MEDIA_LOG}.get(str(name))
 
 
 @control_router.get("/api/logs/{name}")
@@ -3939,7 +4456,7 @@ async def logs_read(name: str, lines: int = 300):
     try:
         all_lines = _read_utf8_or_gbk(path).splitlines(keepends=True)
     except Exception as exc:                       # 读不了就当空文件，别把接口打挂
-        print(f"[!] 读日志 {path} 失败：{exc}", flush=True)
+        print(log_text(f"[!] 读日志 {path} 失败：{exc}"), flush=True)
         return payload
     tail = all_lines[-wanted:] if len(all_lines) > wanted else all_lines
     text = "".join(tail)
@@ -3993,7 +4510,7 @@ async def logs_open_folder(name: str = ""):
             {"ok": False, "error": str(exc), "command": " ".join(command)},
             status_code=500,
         )
-    print(f"[i] 已在文件管理器里打开日志目录（{' '.join(command)}）", flush=True)
+    print(log_text(f"[i] 已在文件管理器里打开日志目录（{' '.join(command)}）"), flush=True)
     return {"ok": True, "folder": _display_path(folder), "command": " ".join(command)}
 
 
@@ -4021,10 +4538,10 @@ _server_stop_state = {"running": False}
 async def _exit_for_stop() -> None:
     """面板点了「停止程序」：先按 Ctrl+C 优雅退出，退不掉再硬退。"""
     await asyncio.sleep(_STOP_EXIT_DELAY)
-    print("[i] 面板点了「停止程序」，后端服务退出中（端口马上释放）", flush=True)
+    print(log_text("[i] 面板点了「停止程序」，后端服务退出中（端口马上释放）"), flush=True)
     _request_process_exit()
     await asyncio.sleep(_STOP_FORCE_EXIT_DELAY)
-    print("[!] 优雅退出超时，强制结束进程（端口随进程一起释放）", flush=True)
+    print(log_text("[!] 优雅退出超时，强制结束进程（端口随进程一起释放）"), flush=True)
     _force_exit()
 
 
@@ -4053,7 +4570,7 @@ async def stop_server():
     if _server_stop_state.get("running"):   # 连点了：别再安排一个退出任务
         return {"ok": True, "already": True, "port": port}
     _server_stop_state["running"] = True
-    print(f"[i] 面板点了「停止程序」：准备退出（{host}:{port} 即将释放）", flush=True)
+    print(log_text(f"[i] 面板点了「停止程序」：准备退出（{host}:{port} 即将释放）"), flush=True)
     asyncio.create_task(_exit_for_stop())
     return {"ok": True, "port": port}
 
@@ -4128,7 +4645,7 @@ async def restart_server():
             status_code=500,
         )
     _server_restart_state.update({"running": True, "started_at": time.time()})
-    print(f"[i] 面板点了「重启服务」：先停服务并重建前端，再把服务拉回 {host}:{port}", flush=True)
+    print(log_text(f"[i] 面板点了「重启服务」：先停服务并重建前端，再把服务拉回 {host}:{port}"), flush=True)
     asyncio.create_task(_exit_for_restart())    # 响应发完再退出，面板拿得到正常 200
     return {"ok": True, "restart": True, "build": True, "port": port}
 
@@ -4217,8 +4734,76 @@ def _read_conv_list():
 
 _login_probe_lock = asyncio.Lock()
 
+#: 登录态探测结果缓存多久（秒）。面板一打开就会问一次，点「开始采集」「刷新会话
+#: 列表」前也各问一次；不缓存的话每次都要真起一个浏览器。
+_LOGIN_PROBE_TTL = 60.0
 
-async def _probe_login_state() -> dict:
+#: 最近一次探测结果：(时间戳, 结果)。
+_login_probe_cache: tuple[float, dict] | None = None
+
+
+def _forget_login_probe() -> None:
+    """忘掉登录态缓存（刚扫码成功 / 刚导入 Cookie 时调用）。"""
+    global _login_probe_cache
+    _login_probe_cache = None
+
+
+def _cached_login_probe() -> dict | None:
+    """缓存里的登录态；没有或过期了返回 None。"""
+    if _login_probe_cache is None:
+        return None
+    stamp, payload = _login_probe_cache
+    if time.time() - stamp >= _LOGIN_PROBE_TTL:
+        return None
+    return dict(payload)
+
+
+def _remember_login_probe(payload: dict) -> dict:
+    global _login_probe_cache
+    _login_probe_cache = (time.time(), dict(payload))
+    return dict(payload)
+
+
+def _cookie_db_paths() -> list:
+    """浏览器配置里可能存 Cookie 的库文件（新版 Chromium 在 Default/Network/ 下）。"""
+    root = _USER_DATA_DIR
+    found = []
+    for name in ["Default"] + [f"Profile {i}" for i in range(1, 5)]:
+        found.append(os.path.join(root, name, "Network", "Cookies"))
+        found.append(os.path.join(root, name, "Cookies"))
+    return found
+
+
+def _probe_login_from_cookie_db() -> dict | None:
+    """快路子：不开浏览器，直接只读打开 Chromium 的 Cookie 库看有没有 sessionid。
+
+    正常情况下几毫秒就有答案，点一下按钮不用再等一个浏览器起来又关掉。读不到
+    （库不存在 / 正被浏览器锁着 / 表结构对不上）返回 None，交给慢路子。
+    """
+    for path in _cookie_db_paths():
+        if not os.path.isfile(path):
+            continue
+        try:
+            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+            try:
+                rows = conn.execute(
+                    "SELECT name, expires_utc FROM cookies "
+                    "WHERE name = 'sessionid' AND host_key LIKE '%douyin.com'"
+                ).fetchall()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            continue
+        now = time.time()
+        for _name, expires_utc in rows:
+            # expires_utc 是 1601-01-01 起的微秒数；0 表示会话 Cookie（关浏览器就没）
+            if not expires_utc or (expires_utc / 1_000_000 - 11644473600) > now:
+                return {"status": "logged_in", "has_cookies": True}
+        return {"status": "expired", "has_cookies": False}
+    return None
+
+
+async def _probe_login_via_browser() -> dict:
     """Single source of truth for whether the persistent profile is logged in.
 
     Always launches Chromium against `_USER_DATA_DIR` and reads cookies via
@@ -4268,13 +4853,35 @@ async def _probe_login_state() -> dict:
             return {"status": "error", "has_cookies": False, "message": str(e)}
 
 
+async def _probe_login_state() -> dict:
+    """登录态的统一入口：先走「读 Cookie 库」的快路子，读不到才真的开一次浏览器。
+
+    以前这里每次都起一个 headless Chromium 打开抖音再读 Cookie：一次 2 秒到一分多
+    钟。面板一打开就要问一次，点「开始采集」「刷新会话列表」前也各问一次，于是按
+    钮看着就是「点了没反应，等两三秒才动」。现在正常路径是几十毫秒，结果再缓存一
+    分钟；只有 Cookie 库读不出来（被浏览器锁着 / 结构不认识）才退回慢路子。
+    """
+    cached = _cached_login_probe()
+    if cached is not None:
+        return cached
+    fast = await asyncio.to_thread(_probe_login_from_cookie_db)
+    if fast is not None:
+        return _remember_login_probe(fast)
+    payload = await _probe_login_via_browser()
+    # error 多半是一时打不开浏览器：不缓存，免得修好了还要等一分钟
+    if payload.get("status") != "error":
+        return _remember_login_probe(payload)
+    return payload
+
+
 @control_router.post("/api/conversations/refresh")
 async def refresh_conversations():
     """Run a lightweight scrape that only enumerates the conversation list."""
-    if _discover_state["status"] == "running":
+    busy = _long_job_running() or {}
+    if busy.get("key") == "refresh":
         return JSONResponse({"error": "Refresh already running"}, status_code=409)
-    if _scrape_state["status"] == "running":
-        return JSONResponse({"error": "Scraper is running — stop it first"}, status_code=409)
+    if busy:
+        return _queue_notice(busy, "刷新会话列表", JOB_REFRESH)
 
     # Pre-check: don't spawn the 3-minute browser wait if we already know
     # there's no usable session. Uses the same Playwright probe as the
@@ -4522,7 +5129,12 @@ async def _cron_loop(parsed: list, incremental: bool):
             wait_secs = next_run - time.time()
             if wait_secs > 0:
                 await asyncio.sleep(wait_secs)
-            if _scrape_state["status"] != "running":
+            busy = _long_job_running()
+            if busy is not None:
+                # 有别长任务在跑：这一轮跳过（不抢它的登录态和连接），下一轮再来。
+                print(log_text(f"[scheduler] 这次定时采集跳过：{busy['label']}正在运行"), flush=True)
+                _media_log.write(f"定时采集跳过一次：{busy['label']}正在运行", tag="定时")
+            elif _scrape_state["status"] != "running":
                 cmd = [sys.executable, "-u", "extract.py"]
                 if incremental:
                     cmd.append("--incremental")
@@ -4562,7 +5174,7 @@ async def _cron_loop(parsed: list, incremental: bool):
         # 任何别的异常（库被锁、采集子进程抛错…）都会让这个循环永久停掉，而面板上的开关
         # 还显示「已启用」、下次运行时间还是旧值 —— 用户完全不知道它已经死了。这里记一行
         # 日志并把状态改成「出错」，让面板能把真实情况显示出来。
-        print(f"[!] 定时采集出错，已停止：{exc}", flush=True)
+        print(log_text(f"[!] 定时采集出错，已停止：{exc}"), flush=True)
         _scheduler_state["enabled"] = False
         _scheduler_state["message"] = f"定时采集出错已停止：{exc}"
 
@@ -4792,7 +5404,7 @@ def _run_html_all() -> None:
             if path and os.path.exists(path):
                 produced.append(path)
         except Exception as e:
-            print(f"[-] HTML 导出 {name} 失败: {e}")
+            print(log_text(f"[-] HTML 导出 {name} 失败: {e}"))
 
     if not produced:
         raise RuntimeError("没有成功导出的会话")
@@ -5152,7 +5764,7 @@ def _do_export(
                     if os.path.exists(path):
                         produced.append((name, path))
                 except Exception as e:
-                    print(f"[-] 导出 {name} 失败: {e}")
+                    print(log_text(f"[-] 导出 {name} 失败: {e}"))
 
             if not produced:
                 raise RuntimeError("没有成功导出的会话")
@@ -5189,6 +5801,7 @@ async def download_export(kind: str = Query("export")):
 # ── Login (in-container headless with screenshot) ──
 
 import base64
+from common.i18n import log_text
 
 _USER_DATA_DIR = paths.BROWSER_PROFILE
 
@@ -5455,6 +6068,7 @@ async def login_cookie_import(req: CookieImportRequest):
         await ctx.close()
         await pw.stop()
         if ok:
+            _forget_login_probe()   # Cookie 刚换过，下一次探测重新读
             msg = f"成功导入 {len(parsed)} 个 Cookie"
             if warnings:
                 msg += "（注意：" + "；".join(warnings) + "）"
@@ -5524,6 +6138,7 @@ async def _login_flow():
         cookies = await ctx.cookies("https://www.douyin.com")
         if any(c["name"] == "sessionid" and c["value"] for c in cookies):
             _login_state["status"] = "logged_in"
+            _forget_login_probe()   # 登录态刚变，下一次探测重新读
             _login_state["message"] = "已登录，无需扫码"
             await _login_cleanup()
             return
@@ -5558,6 +6173,7 @@ async def _login_flow():
             cookies = await ctx.cookies("https://www.douyin.com")
             if any(c["name"] == "sessionid" and c["value"] for c in cookies):
                 _login_state["status"] = "logged_in"
+                _forget_login_probe()   # 登录态刚变，下一次探测重新读
                 _login_state["message"] = "登录成功！"
                 _login_state["screenshot"] = None
                 await _login_cleanup()

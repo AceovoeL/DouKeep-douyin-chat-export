@@ -19,6 +19,7 @@ from __future__ import annotations
 import time
 
 from common import config
+from common.i18n import log_text
 
 
 def _applied(cfg: dict) -> dict:
@@ -55,10 +56,10 @@ def run_once() -> list[str]:
     try:
         cfg = config.load_config_strict()
     except config.ConfigCorrupt:
-        print("[!] panel_config.json 读不出来，本次跳过自动升级（不会覆盖你的配置）", flush=True)
+        print(log_text("[!] panel_config.json 读不出来，本次跳过自动升级（不会覆盖你的配置）"), flush=True)
         return []
     except OSError as exc:
-        print(f"[!] 读配置失败（{exc}），本次跳过自动升级", flush=True)
+        print(log_text(f"[!] 读配置失败（{exc}），本次跳过自动升级"), flush=True)
         return []
 
     done = _applied(cfg)
@@ -74,8 +75,8 @@ def run_once() -> list[str]:
             cfg["migrations"] = record
             ran.append(name)
         except Exception as exc:                     # noqa: BLE001 —— 迁移失败不该拦住启动
-            print(f"[!] 自动升级 {name} 没跑完（{exc}），下次启动再试", flush=True)
+            print(log_text(f"[!] 自动升级 {name} 没跑完（{exc}），下次启动再试"), flush=True)
     if ran:
         config.save_config(cfg)
-        print(f"[i] 已完成一次性自动升级：{'、'.join(ran)}", flush=True)
+        print(log_text(f"[i] 已完成一次性自动升级：{'、'.join(ran)}"), flush=True)
     return ran

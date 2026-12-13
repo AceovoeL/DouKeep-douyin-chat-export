@@ -122,6 +122,7 @@ _OTHER_SHARE_AWE_TYPES = (11029, 10500, 10401, 800, 801, 803)
 # 当成普通消息存成 msg_type=0，图也不会下载，阅读端只剩那几个字（520 用户
 # 2026-10-11 反馈）。名单放在 common/card_icons.py 里共用。
 from common.card_icons import EMOJI_AWE_TYPES as _EMOJI_AWE_TYPES
+from common.i18n import log_text
 
 
 def _emoji_payload(cj):
@@ -146,7 +147,7 @@ def _download_card_icon(cj):
     try:
         return save_card_icons(cj)
     except OSError as exc:
-        print(f"  [media] 卡片图保存失败: {exc}")
+        print(log_text(f"  [media] 卡片图保存失败: {exc}"))
         return []
 
 
@@ -197,12 +198,12 @@ def _report_download_problems(prefix, what, problems, *, fail_line):
     permanent = [item for item in problems if not is_transient_download_error(item[1])]
     if transient:
         # 这句有意不带「失败」二字：它只是被跳过的附件，不是采集出错。
-        print(f"  [{prefix}] 有 {len(transient)} 个{what}因网络中断没下到"
-              f"（已重试，下次采集会自动补齐）")
+        print(log_text(f"  [{prefix}] 有 {len(transient)} 个{what}因网络中断没下到"
+              f"（已重试，下次采集会自动补齐）"))
     for label, exc in permanent[:3]:
         print(fail_line.format(label=label, exc=exc))
     if len(permanent) > 3:
-        print(f"  [{prefix}] 另有 {len(permanent) - 3} 个{what}下载失败")
+        print(log_text(f"  [{prefix}] 另有 {len(permanent) - 3} 个{what}下载失败"))
 
 
 def _classify_json_message(cj):
@@ -327,11 +328,11 @@ class WebChatScraper:
             Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
         """)
         self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
-        print("[+] 浏览器已启动")
+        print(log_text("[+] 浏览器已启动"))
 
     async def wait_for_login(self):
         await self.page.goto("https://www.douyin.com/", wait_until="domcontentloaded")
-        print("[*] 正在检测登录状态...")
+        print(log_text("[*] 正在检测登录状态..."))
 
         for attempt in range(180):
             # Use Playwright cookie API to check HttpOnly cookies too
@@ -340,13 +341,13 @@ class WebChatScraper:
             # 只查名字会误判为已登录，随后 API 全部拿到 0 条。
             logged_in = any(c["name"] == "sessionid" and c["value"] for c in cookies)
             if logged_in:
-                print("[+] 已检测到登录状态")
+                print(log_text("[+] 已检测到登录状态"))
                 return True
             if attempt == 0:
-                print("[*] 未检测到登录，请在浏览器中扫码登录... (最多 3 分钟)")
+                print(log_text("[*] 未检测到登录，请在浏览器中扫码登录... (最多 3 分钟)"))
             await asyncio.sleep(1)
 
-        print("[-] 登录超时")
+        print(log_text("[-] 登录超时"))
         return False
 
     async def _wait_chat_page_settled(self, indent: str = ""):
@@ -360,29 +361,29 @@ class WebChatScraper:
         ``indent`` 是这行日志的前缀：进页面时直接打（不缩进），采集途中重载是往
         一个会话的缩进块里插日志，传 "  " 跟同块其它行对齐。
         """
-        print(f"{indent}[*] 等待会话列表加载（{CHAT_PAGE_SETTLE_SECONDS} 秒）...")
+        print(log_text(f"{indent}[*] 等待会话列表加载（{CHAT_PAGE_SETTLE_SECONDS} 秒）..."))
         await asyncio.sleep(CHAT_PAGE_SETTLE_SECONDS)
 
     async def navigate_to_chat(self):
-        print("[*] 正在导航至私信页面...")
+        print(log_text("[*] 正在导航至私信页面..."))
 
         for attempt in range(3):
             await self.page.goto(CHAT_URL, wait_until="domcontentloaded")
             await self._wait_chat_page_settled()
             try:
                 await self.page.wait_for_selector(SEL_CONV_ITEM, timeout=20000)
-                print(f"[+] 当前页面: {self.page.url}")
+                print(log_text(f"[+] 当前页面: {self.page.url}"))
                 return
             except Exception as e:
                 await self._dump_chat_page_diagnostics(reason=str(e)[:80])
                 if attempt < 2:
-                    print(f"[!] 等待会话列表超时，第 {attempt+1} 次重试...")
+                    print(log_text(f"[!] 等待会话列表超时，第 {attempt+1} 次重试..."))
                     await asyncio.sleep(3)
                 else:
-                    print("[!] 等待会话列表超时（已重试 3 次），页面可能未完全加载")
+                    print(log_text("[!] 等待会话列表超时（已重试 3 次），页面可能未完全加载"))
 
         await asyncio.sleep(1)
-        print(f"[+] 当前页面: {self.page.url}")
+        print(log_text(f"[+] 当前页面: {self.page.url}"))
 
     async def _dump_chat_page_diagnostics(self, reason: str = ""):
         """打印当前 chat 页的诊断信息，用于排查 selector 命中失败的原因。"""
@@ -429,30 +430,30 @@ class WebChatScraper:
                 return out;
             }""")
         except Exception as e:
-            print(f"[!] 诊断失败: {e}")
+            print(log_text(f"[!] 诊断失败: {e}"))
             return
 
         if reason:
-            print(f"[!] 会话列表未找到 (原因: {reason})")
+            print(log_text(f"[!] 会话列表未找到 (原因: {reason})"))
         print(f"[*] URL: {diag.get('url')}")
-        print(f"[*] 标题: {diag.get('title')}")
+        print(log_text(f"[*] 标题: {diag.get('title')}"))
         print(f"[*] conversationStore={diag.get('has_conv_store')} userInfoStore={diag.get('has_user_store')} IM SDK={diag.get('has_im_module')}")
-        print(f"[*] DOM 命中: list={diag.get('list_wrappers')} item={diag.get('item_wrappers')}")
+        print(log_text(f"[*] DOM 命中: list={diag.get('list_wrappers')} item={diag.get('item_wrappers')}"))
         if diag.get("has_qr"):
-            print("[!] 页面有二维码 → 登录态实际无效，请重新扫码或导入新 Cookie")
+            print(log_text("[!] 页面有二维码 → 登录态实际无效，请重新扫码或导入新 Cookie"))
         if diag.get("has_captcha"):
-            print("[!] 页面有验证码/滑块 → 触发了风控，需要人工通过")
+            print(log_text("[!] 页面有验证码/滑块 → 触发了风控，需要人工通过"))
         if diag.get("has_login_btn"):
-            print("[!] 页面有登录按钮 → 大概率未登录")
+            print(log_text("[!] 页面有登录按钮 → 大概率未登录"))
         if not diag.get("has_conv_store") and not diag.get("has_im_module"):
-            print("[!] IM SDK 完全未加载 → 可能账号无 PC IM 权限，或 JS chunk 被拦截")
+            print(log_text("[!] IM SDK 完全未加载 → 可能账号无 PC IM 权限，或 JS chunk 被拦截"))
         related = diag.get("related_classes") or []
         if related and diag.get("item_wrappers", 0) == 0:
-            print(f"[*] 相关类名: {', '.join(related)}")
-            print("[*] 如果出现 conversationItemwrapper 之类的新名字，可能是抖音改了类名")
+            print(log_text(f"[*] 相关类名: {', '.join(related)}"))
+            print(log_text("[*] 如果出现 conversationItemwrapper 之类的新名字，可能是抖音改了类名"))
         snippet = (diag.get("body_text_first200") or "").replace("\n", " ").strip()
         if snippet:
-            print(f"[*] 正文片段: {snippet}")
+            print(log_text(f"[*] 正文片段: {snippet}"))
 
     # ── Time Parsing ──────────────────────────────────────────────
 
@@ -545,7 +546,7 @@ class WebChatScraper:
 
     async def run_discovery(self, duration=60):
         print(f"\n{'='*60}")
-        print(f"  发现模式 — 分析 DOM 结构 ({duration}s)")
+        print(log_text(f"  发现模式 — 分析 DOM 结构 ({duration}s)"))
         print(f"{'='*60}\n")
 
         await self.navigate_to_chat()
@@ -558,7 +559,7 @@ class WebChatScraper:
         with open(filepath, "w", encoding="utf-8") as f:
             json.dump(dom_info, f, ensure_ascii=False, indent=2)
 
-        print(f"\n[*] 监听 {duration} 秒，请在浏览器中操作...")
+        print(log_text(f"\n[*] 监听 {duration} 秒，请在浏览器中操作..."))
         for i in range(duration):
             await asyncio.sleep(1)
             if i > 0 and i % 15 == 0:
@@ -582,7 +583,7 @@ class WebChatScraper:
             return result;
         }""")
 
-        print(f"  [DOM] IM 元素类型: {len(dom_info.get('im_elements', {}))}")
+        print(log_text(f"  [DOM] IM 元素类型: {len(dom_info.get('im_elements', {}))}"))
         for key, info in sorted(dom_info.get("im_elements", {}).items()):
             if info["count"] >= 2:
                 print(f"    {key} x{info['count']}  text: {info['sample_text'][:50]}")
@@ -594,17 +595,17 @@ class WebChatScraper:
         await self.navigate_to_chat()
         await asyncio.sleep(2)
 
-        print("[*] 正在加载会话列表...")
+        print(log_text("[*] 正在加载会话列表..."))
         conversations = await self._load_all_conversations()
-        print(f"[+] 共发现 {len(conversations)} 个会话")
+        print(log_text(f"[+] 共发现 {len(conversations)} 个会话"))
 
         if not conversations:
-            print("[-] 未找到会话")
+            print(log_text("[-] 未找到会话"))
             # Save debug screenshot
             debug_path = os.path.join(paths.DEBUG_DIR, "debug_no_conv.png")
             try:
                 await self.page.screenshot(path=debug_path)
-                print(f"[*] 调试截图已保存: {debug_path}")
+                print(log_text(f"[*] 调试截图已保存: {debug_path}"))
             except Exception:
                 pass
             return
@@ -612,9 +613,9 @@ class WebChatScraper:
         if self.name_filter:
             # Support comma-separated multiple filters
             filtered = _filter_conversations(conversations, self.name_filter)
-            print(f"[*] 过滤后: {len(filtered)} 个会话匹配 \"{self.name_filter}\"")
+            print(log_text(f"[*] 过滤后: {len(filtered)} 个会话匹配 \"{self.name_filter}\""))
             if not filtered:
-                print(f"[-] 没有匹配的会话。全部会话名称:")
+                print(log_text(f"[-] 没有匹配的会话。全部会话名称:"))
                 for c in conversations:
                     print(f"    - {c.get('nickname', '')} ({c['name']})")
                 return
@@ -622,11 +623,11 @@ class WebChatScraper:
 
         for i, conv in enumerate(conversations):
             display_name = conv.get("nickname") or conv["name"]
-            print(f"\n[{i+1}/{len(conversations)}] {display_name} (最后活跃: {conv['time']})")
+            print(log_text(f"\n[{i+1}/{len(conversations)}] {display_name} (最后活跃: {conv['time']})"))
             try:
                 await self._extract_conversation(i, conv, refresh=refresh)
             except Exception as e:
-                print(f"  [!] 错误: {e}")
+                print(log_text(f"  [!] 错误: {e}"))
                 import traceback
                 traceback.print_exc()
             await asyncio.sleep(0.5 + random.random())
@@ -636,38 +637,38 @@ class WebChatScraper:
         try:
             await self._backfill_missing_media()
         except Exception as e:
-            print(f"[!] 补齐历史表情/卡片图失败（消息已保存）: {type(e).__name__}")
+            print(log_text(f"[!] 补齐历史表情/卡片图失败（消息已保存）: {type(e).__name__}"))
 
         # 收尾：合并转发卡片内嵌的图片/表情（面板「媒体下载」里可以单独关掉）。
         try:
             await self._backfill_forward_media()
         except Exception as e:
-            print(f"[!] 转发记录里的媒体下载失败（消息已保存）: {type(e).__name__}")
+            print(log_text(f"[!] 转发记录里的媒体下载失败（消息已保存）: {type(e).__name__}"))
 
         # 收尾：分享卡封面的全库回填只做一次（标记文件见 common/paths.py）。
         try:
             await self._backfill_share_covers_once()
         except Exception as e:
-            print(f"[!] 分享卡封面回填失败（消息已保存）: {type(e).__name__}")
+            print(log_text(f"[!] 分享卡封面回填失败（消息已保存）: {type(e).__name__}"))
 
         # 收尾：实况图里那段小视频要在这个已登录的页面里换签名地址，所以放在
         # 「会话都抓完了、浏览器还开着」的时候统一补一次（含以前漏掉的老消息）。
         try:
             await self._backfill_live_photo_videos()
         except Exception as e:
-            print(f"[!] 实况图小视频补全失败（消息与图片已保存）: {type(e).__name__}")
+            print(log_text(f"[!] 实况图小视频补全失败（消息与图片已保存）: {type(e).__name__}"))
 
         # 收尾：合并转发卡片里的视频 / 实况图小视频（复用这个已登录的页面）。
         try:
             await self._backfill_forward_videos()
         except Exception as e:
-            print(f"[!] 转发记录视频补全失败（消息已保存）: {type(e).__name__}")
+            print(log_text(f"[!] 转发记录视频补全失败（消息已保存）: {type(e).__name__}"))
 
         # 收尾：旧记录里出现过、但还没下载过的气泡装饰。只扫一次整库。
         try:
             await self._backfill_bubble_catalog()
         except Exception as e:
-            print(f"[!] 补旧气泡装饰失败（消息已保存）: {type(e).__name__}")
+            print(log_text(f"[!] 补旧气泡装饰失败（消息已保存）: {type(e).__name__}"))
 
         conn = self._db_conn
         stats = {
@@ -677,10 +678,10 @@ class WebChatScraper:
         }
 
         print(f"\n{'='*60}")
-        print(f"  提取完成!")
-        print(f"  会话: {stats['conversations']}")
-        print(f"  消息: {stats['messages']}")
-        print(f"  用户: {stats['users']}")
+        print(log_text(f"  提取完成!"))
+        print(log_text(f"  会话: {stats['conversations']}"))
+        print(log_text(f"  消息: {stats['messages']}"))
+        print(log_text(f"  用户: {stats['users']}"))
         print(f"{'='*60}")
 
     async def list_conversations(self):
@@ -692,9 +693,9 @@ class WebChatScraper:
         await self.navigate_to_chat()
         await asyncio.sleep(2)
 
-        print("[*] 正在加载会话列表...")
+        print(log_text("[*] 正在加载会话列表..."))
         conversations = await self._load_all_conversations()
-        print(f"[+] 共发现 {len(conversations)} 个会话")
+        print(log_text(f"[+] 共发现 {len(conversations)} 个会话"))
         return conversations
 
     async def _load_all_conversations(self):
@@ -739,7 +740,7 @@ class WebChatScraper:
                 stable_rounds += 1
             else:
                 stable_rounds = 0
-                print(f"  已加载 {len(seen)} 个会话...")
+                print(log_text(f"  已加载 {len(seen)} 个会话..."))
 
             # 到底后连续 CONV_LIST_STABLE_ROUNDS 轮「滚不动 + 没新增」才算读完：抖音是
             # 滚到底才异步拉下一页，刚贴底那几轮经常只是「还没渲染出来」，不是没有了。
@@ -769,7 +770,7 @@ class WebChatScraper:
                 nudges += 1
                 stable_rounds = 0
                 confirmed_bottom = False
-                print(f"  [*] 尝试刷新列表（第 {nudges} 次）...")
+                print(log_text(f"  [*] 尝试刷新列表（第 {nudges} 次）..."))
                 continue
 
             # 点不到（列表空了 / 元素被虚拟滚动换掉）：按原来的「到底了」收工
@@ -786,9 +787,9 @@ class WebChatScraper:
         stuck = [c for c in all_convs
                  if _looks_like_uid(c.get("nickname") or c.get("name"))]
         if stuck:
-            print(f"  [!] 有 {len(stuck)} 个会话的名字是一串数字："
+            print(log_text(f"  [!] 有 {len(stuck)} 个会话的名字是一串数字："
                   f"可能是抖音还没渲染出昵称，也可能对方昵称本来就是数字。"
-                  f"过一会儿重新刷新一次会话列表就能确认")
+                  f"过一会儿重新刷新一次会话列表就能确认"))
 
         return all_convs
 
@@ -878,7 +879,7 @@ class WebChatScraper:
             # 等超过一轮才提示，且全局最多每 15 秒提一次，免得滚动循环刷屏
             if polls >= 2 and now - getattr(self, "_uid_wait_notice_at", 0.0) > 15:
                 self._uid_wait_notice_at = now
-                print(f"  [*] {len(pending)} 个会话标题还是一串数字，先等等看会不会变成昵称...")
+                print(log_text(f"  [*] {len(pending)} 个会话标题还是一串数字，先等等看会不会变成昵称..."))
             await asyncio.sleep(CONV_NICKNAME_POLL_SECONDS)
 
         if pending:
@@ -1063,7 +1064,7 @@ class WebChatScraper:
                 return clicked
 
             if not waited_logged:
-                print(f"  [*] 等待会话「{target_name}」出现（当前标题仍为 UID 或未加载）...")
+                print(log_text(f"  [*] 等待会话「{target_name}」出现（当前标题仍为 UID 或未加载）..."))
                 waited_logged = True
 
             reached_bottom = await self._scroll_conv_list_down()
@@ -1075,7 +1076,7 @@ class WebChatScraper:
                           and await self._click_bottom_conversation())
                 if nudged:
                     bottom_clicks += 1
-                    print(f"  [*] 尝试刷新列表（第 {bottom_clicks} 次）...")
+                    print(log_text(f"  [*] 尝试刷新列表（第 {bottom_clicks} 次）..."))
                 # 不管是刚点了会话还是点不动，都回到顶部重新往下翻：刷新出来的
                 # 会话可能出现在列表任意位置，从头扫一遍才不会漏。
                 await self._scroll_conv_list_to_top()
@@ -1130,7 +1131,7 @@ class WebChatScraper:
                         f.write(data)
                     m["local_path"] = rel_path
                     dur_sec = round(duration / 1000)
-                    print(f"  [voice] 已下载语音 {dur_sec}s: {filename}")
+                    print(log_text(f"  [voice] 已下载语音 {dur_sec}s: {filename}"))
                 else:
                     problems.append((server_id, ValueError(f"空响应 {len(data)}B")))
             except Exception as e:
@@ -1153,17 +1154,24 @@ class WebChatScraper:
         os.makedirs(img_dir, exist_ok=True)
         os.makedirs(emoji_dir, exist_ok=True)
 
-        ok, problems = 0, []
+        # ok 只数这次真写下来的，exists 数本地本来就有的。两者混在一起时日志里永远
+        # 报同一个数，看着像每轮都白下了一遍。
+        ok, exists, problems = 0, 0, []
         for m in messages:
             mt = m.get("msg_type")
+            created: list = []
             if mt == "emoji":
                 url = m.get("image_src")
                 if not url:
                     continue
                 try:
-                    rel = _save_emoji(url, emoji_dir)
+                    rel = _save_emoji(url, emoji_dir, created=created)
                     if rel:
-                        m["local_path"] = rel; ok += 1
+                        m["local_path"] = rel
+                        if created:
+                            ok += 1
+                        else:
+                            exists += 1
                 except Exception as e:
                     problems.append(("emoji", e))
             elif mt == "image":
@@ -1174,9 +1182,14 @@ class WebChatScraper:
                     origin = (ru.get("origin_url_list") or [None])[0]
                     if not (skey and origin):
                         continue
-                    rel = _save_image(origin, skey, m.get("server_id", "unknown"), img_dir)
+                    rel = _save_image(origin, skey, m.get("server_id", "unknown"),
+                                      img_dir, created=created)
                     if rel:
-                        m["local_path"] = rel; ok += 1
+                        m["local_path"] = rel
+                        if created:
+                            ok += 1
+                        else:
+                            exists += 1
                 except Exception as e:
                     problems.append(("image", e))
             elif mt == "video":
@@ -1189,13 +1202,21 @@ class WebChatScraper:
                     origin = (poster.get("origin_url_list") or [None])[0]
                     if not (skey and origin):
                         continue
-                    rel = _save_image(origin, skey, m.get("server_id", "unknown"), img_dir)
+                    rel = _save_image(origin, skey, m.get("server_id", "unknown"),
+                                      img_dir, created=created)
                     if rel:
-                        m["local_path"] = rel; ok += 1
+                        m["local_path"] = rel
+                        if created:
+                            ok += 1
+                        else:
+                            exists += 1
                 except Exception as e:
                     problems.append(("video 封面", e))
-        if ok or problems:
-            print(f"  [media] 图片/表情/视频封面 已下载 {ok} 个 (失败 {len(problems)})")
+        if ok or exists or problems:
+            print(
+                log_text(f"  [media] 图片/表情/视频封面 新存 {ok} 个"
+                f"（已有 {exists} 个跳过，失败 {len(problems)} 个）")
+            )
         _report_download_problems(
             "media", "附件", problems, fail_line="  [media] {label} 失败: {exc}")
 
@@ -1273,7 +1294,7 @@ class WebChatScraper:
                 return out;
             }""", wanted)
         except Exception as exc:
-            print(f"  [bubble] 读取浏览器气泡缓存失败: {type(exc).__name__}")
+            print(log_text(f"  [bubble] 读取浏览器气泡缓存失败: {type(exc).__name__}"))
             return {}
 
         cached: dict[str, dict[str, bytes]] = {}
@@ -1326,15 +1347,15 @@ class WebChatScraper:
                 return await response.json();
             }""", str(bubble_id))
         except Exception as exc:
-            print(f"  [bubble] 气泡详情请求失败 {bubble_id}: {type(exc).__name__}")
+            print(log_text(f"  [bubble] 气泡详情请求失败 {bubble_id}: {type(exc).__name__}"))
             return None
         if not isinstance(payload, dict):
             return None
         if payload.get("error"):
-            print(f"  [bubble] 气泡详情返回错误 {bubble_id}: {payload.get('error')}")
+            print(log_text(f"  [bubble] 气泡详情返回错误 {bubble_id}: {payload.get('error')}"))
             return None
         if payload.get("status_code") not in (None, 0):
-            print(f"  [bubble] 气泡详情状态异常 {bubble_id}: {payload.get('status_code')}")
+            print(log_text(f"  [bubble] 气泡详情状态异常 {bubble_id}: {payload.get('status_code')}"))
             return None
         items = payload.get("bubble_list") or []
         return items[0] if items and isinstance(items[0], dict) else None
@@ -1345,7 +1366,7 @@ class WebChatScraper:
         try:
             data = await asyncio.to_thread(fetch_with_retries, url, 15)
         except Exception as exc:
-            print(f"  [bubble] 气泡图下载失败: {type(exc).__name__}")
+            print(log_text(f"  [bubble] 气泡图下载失败: {type(exc).__name__}"))
             return None
         if not data or len(data) < 32:
             return None
@@ -1422,7 +1443,7 @@ class WebChatScraper:
             if not images:
                 self._bubble_failed.add(bubble_id)
                 stats["failed"] += 1
-                print(f"  [bubble] 气泡 {bubble_id} 没有拿到图片，跳过")
+                print(log_text(f"  [bubble] 气泡 {bubble_id} 没有拿到图片，跳过"))
                 continue
 
             for side, data in images.items():
@@ -1433,7 +1454,7 @@ class WebChatScraper:
                         stats["failed"] += 1
                 except Exception as exc:
                     stats["failed"] += 1
-                    print(f"  [bubble] 保存气泡失败 {bubble_id}/{side}: {type(exc).__name__}")
+                    print(log_text(f"  [bubble] 保存气泡失败 {bubble_id}/{side}: {type(exc).__name__}"))
 
             if load_catalog()["bubbles"].get(bubble_id):
                 self._bubble_done.add(bubble_id)
@@ -1443,8 +1464,8 @@ class WebChatScraper:
 
         if stats["added"] or stats["cached"] or stats["failed"]:
             print(
-                f"  [bubble] 气泡装饰: 新增 {stats['added']}，"
-                f"用缓存 {stats['cached']}，失败 {stats['failed']}"
+                log_text(f"  [bubble] 气泡装饰: 新增 {stats['added']}，"
+                f"用缓存 {stats['cached']}，失败 {stats['failed']}")
             )
 
     async def _backfill_bubble_catalog(self) -> None:
@@ -1454,7 +1475,7 @@ class WebChatScraper:
                 "SELECT fields FROM message_packets WHERE fields LIKE '%a:chat_bubble%'"
             ).fetchall()
         except Exception as exc:
-            print(f"  [bubble] 扫描旧气泡失败: {type(exc).__name__}")
+            print(log_text(f"  [bubble] 扫描旧气泡失败: {type(exc).__name__}"))
             return
         ids = set()
         for row in rows:
@@ -1470,7 +1491,7 @@ class WebChatScraper:
                    if bubble_id not in catalog["bubbles"]][:100]
         if not missing:
             return
-        print(f"  [bubble] 旧记录里还有 {len(missing)} 个气泡没下载，开始补...")
+        print(log_text(f"  [bubble] 旧记录里还有 {len(missing)} 个气泡没下载，开始补..."))
         await self._ensure_bubble_assets(missing)
 
 
@@ -1497,13 +1518,13 @@ class WebChatScraper:
         try:
             stats = await asyncio.to_thread(_run)
         except Exception as e:
-            print(f"  [!] 补齐历史表情/卡片图失败（消息已保存）: {type(e).__name__}")
+            print(log_text(f"  [!] 补齐历史表情/卡片图失败（消息已保存）: {type(e).__name__}"))
             return
         if stats["total"] or stats.get("skipped"):
             print(
-                f"  [media] 补齐缺图的消息: 需要 {stats['total']} 条，"
-                f"成功 {stats['ok']}，失败 {stats['failed']}，"
-                f"跳过 {stats.get('skipped', 0)}"
+                log_text(f"  [media] 补齐缺图的消息: 需要 {stats['total']} 条，"
+                f"新存 {stats['ok']}，已有 {stats.get('exists', 0)}，"
+                f"失败 {stats['failed']}，跳过 {stats.get('skipped', 0)} 条")
             )
 
     async def _backfill_forward_media(self):
@@ -1523,27 +1544,29 @@ class WebChatScraper:
                     "SELECT raw_data FROM messages WHERE raw_data LIKE '%aweType%13600%' "
                     "OR raw_data LIKE '%forwarded_bodies%'"
                 ))
-                bodies = saved = 0
+                bodies = new = existing = 0
                 for (raw,) in rows:
                     try:
                         got = materialize_forward_card(raw)
                     except Exception:
                         continue
                     bodies += got["bodies"]
-                    saved += got["saved"]
-                return {"cards": len(rows), "bodies": bodies, "saved": saved}
+                    new += got["new"]
+                    existing += got["existing"]
+                return {"cards": len(rows), "bodies": bodies,
+                        "new": new, "existing": existing}
             finally:
                 own.close()
 
         try:
             stats = await asyncio.to_thread(_run)
         except Exception as e:
-            print(f"  [!] 转发记录里的媒体下载失败（消息已保存）: {type(e).__name__}")
+            print(log_text(f"  [!] 转发记录里的媒体下载失败（消息已保存）: {type(e).__name__}"))
             return
         if stats["cards"]:
             print(
-                f"  [media] 转发记录: {stats['cards']} 条卡片，内嵌 {stats['bodies']} 条，"
-                f"已有本地附件 {stats['saved']} 个"
+                log_text(f"  [media] 转发记录: {stats['cards']} 条卡片，内嵌 {stats['bodies']} 条，"
+                f"新存附件 {stats['new']} 个（已有 {stats['existing']} 个）")
             )
 
     async def _backfill_share_covers_once(self):
@@ -1562,7 +1585,7 @@ class WebChatScraper:
         if os.path.exists(paths.SHARE_COVER_BACKFILL_DONE):
             # 只在第一次采集时补，之后静默跳过（不刷日志，免得每轮都留一行废话）。
             return
-        print("  [media] 首次升级：开始全库补齐分享卡封面（只补这一次）...")
+        print(log_text("  [media] 首次升级：开始全库补齐分享卡封面（只补这一次）..."))
         # 先把标记写上再干活：万一中途断电 / 报错，也别让下一轮采集把全库
         # 重扫一遍（能补的这次已经补了，补不下的多半是链接过期，重试也没用）。
         try:
@@ -1570,7 +1593,7 @@ class WebChatScraper:
             with open(paths.SHARE_COVER_BACKFILL_DONE, "w", encoding="utf-8") as handle:
                 handle.write(str(int(time.time())))
         except OSError as exc:
-            print(f"  [!] 分享封面回填标记写不上，这次先跳过: {exc}")
+            print(log_text(f"  [!] 分享封面回填标记写不上，这次先跳过: {exc}"))
             return
 
         def _run():
@@ -1583,7 +1606,7 @@ class WebChatScraper:
         try:
             stats = await asyncio.to_thread(_run)
         except Exception as e:
-            print(f"  [!] 补齐分享卡封面失败（消息已保存）: {type(e).__name__}")
+            print(log_text(f"  [!] 补齐分享卡封面失败（消息已保存）: {type(e).__name__}"))
             return
         # 这行**不能带「失败」二字**：面板把「[media] … 失败」当成采集出错，
         # 会弹框并把这轮采集暂停两分钟（见 backend/control_panel.py 的
@@ -1591,11 +1614,11 @@ class WebChatScraper:
         if stats["total"]:
             tail = f"，另有 {stats['failed']} 张链接已过期没能补" if stats["failed"] else ""
             print(
-                f"  [media] 分享卡封面回填完成: 待补 {stats['total']} 条，"
-                f"已补 {stats['ok']} 条{tail}"
+                log_text(f"  [media] 分享卡封面回填完成: 待补 {stats['total']} 条，"
+                f"已补 {stats['ok']} 条{tail}")
             )
         else:
-            print("  [media] 分享卡封面回填完成: 老库里没有缺封面的消息")
+            print(log_text("  [media] 分享卡封面回填完成: 老库里没有缺封面的消息"))
 
     async def _backfill_live_photo_videos(self):
         """采集收尾：把库里还没下过小视频的实况图补全（含以前一直没下过的）。
@@ -1624,21 +1647,21 @@ class WebChatScraper:
         blocked = len(all_jobs) - len(jobs)
         if not jobs:
             if blocked:
-                print(f"  [live] 有 {blocked} 条实况图以前就补不下来，这次跳过")
+                print(log_text(f"  [live] 有 {blocked} 条实况图以前就补不下来，这次跳过"))
             return
         covers = await asyncio.to_thread(
             ensure_live_photo_covers, self._db_conn, jobs
         )
         if covers:
-            print(f"  [live] 顺带补了 {covers} 张实况图封面")
-        print(f"  [live] {len(jobs)} 条实况图还没有小视频，开始补...")
+            print(log_text(f"  [live] 顺带补了 {covers} 张实况图封面"))
+        print(log_text(f"  [live] {len(jobs)} 条实况图还没有小视频，开始补..."))
         stats = await save_cenc_jobs(self.page, jobs, conn=self._db_conn)
         print(
-            f"  [live] 实况图补全: 成功 {stats['ok']}，失败 {stats['fail']}，"
-            f"跳过 {stats['skipped']}"
+            log_text(f"  [live] 实况图补全: 成功 {stats['ok']}，失败 {stats['fail']}，"
+            f"跳过 {stats['skipped']}")
         )
         if blocked:
-            print(f"  [live] 另有 {blocked} 条以前就补不下来，这次跳过")
+            print(log_text(f"  [live] 另有 {blocked} 条以前就补不下来，这次跳过"))
 
     async def _backfill_forward_videos(self):
         """采集收尾：把合并转发卡片里的视频 / 实况图小视频补全（用当前已登录的页面）。
@@ -1652,11 +1675,11 @@ class WebChatScraper:
         jobs = pending_cenc_jobs(self._db_conn, forwarded_only=True)
         if not jobs:
             return
-        print(f"  [media] 转发记录里还有 {len(jobs)} 个视频没下，开始补...")
+        print(log_text(f"  [media] 转发记录里还有 {len(jobs)} 个视频没下，开始补..."))
         stats = await save_cenc_jobs(self.page, jobs, conn=self._db_conn)
         print(
-            f"  [media] 转发记录视频: 成功 {stats['ok']}，失败 {stats['fail']}，"
-            f"跳过 {stats['skipped']}"
+            log_text(f"  [media] 转发记录视频: 成功 {stats['ok']}，失败 {stats['fail']}，"
+            f"跳过 {stats['skipped']}")
         )
 
     async def _extract_and_save_user_info(self, conv_id):
@@ -1701,11 +1724,11 @@ class WebChatScraper:
         }""")
 
         if not users:
-            print(f"  [*] 未能从 userInfoStore 获取用户信息")
+            print(log_text(f"  [*] 未能从 userInfoStore 获取用户信息"))
             return
 
         saved = await self._save_users(users)
-        print(f"  [*] 已保存 {saved} 个用户信息")
+        print(log_text(f"  [*] 已保存 {saved} 个用户信息"))
 
     async def _save_users(self, users):
         """下载头像到本地并落库。users: [{uid, nickname, unique_id, avatar_url}]。"""
@@ -1746,9 +1769,9 @@ class WebChatScraper:
                             with open(local_path, "wb") as f:
                                 f.write(bytes(resp))
                             local_avatar = f"avatars/{uid}.{ext}"
-                            print(f"  [*] 已保存头像: {nickname} ({uid})")
+                            print(log_text(f"  [*] 已保存头像: {nickname} ({uid})"))
                     except Exception as e:
-                        print(f"  [!] 下载头像失败 {nickname}: {e}")
+                        print(log_text(f"  [!] 下载头像失败 {nickname}: {e}"))
                 else:
                     local_avatar = f"avatars/{uid}.{ext}"
 
@@ -1776,7 +1799,7 @@ class WebChatScraper:
         if not pending:
             return
 
-        print(f"  [*] 补全 {len(pending)} 个发送者的昵称/头像...")
+        print(log_text(f"  [*] 补全 {len(pending)} 个发送者的昵称/头像..."))
         sec_list = list(pending.values())
         total = 0
         for i in range(0, len(sec_list), BATCH_USER_INFO):
@@ -1801,13 +1824,13 @@ class WebChatScraper:
                     })).filter(u => u.uid && u.nickname);
                 }""", [USER_INFO_API, batch])
             except Exception as e:
-                print(f"  [!] 补全发送者失败 (batch {i // BATCH_USER_INFO + 1}): {e}")
+                print(log_text(f"  [!] 补全发送者失败 (batch {i // BATCH_USER_INFO + 1}): {e}"))
                 continue
             if users:
                 total += await self._save_users(users)
             await asyncio.sleep(0.3)
 
-        print(f"  [*] 已补全 {total}/{len(pending)} 个发送者信息")
+        print(log_text(f"  [*] 已补全 {total}/{len(pending)} 个发送者信息"))
 
     def _known_user_uids(self):
         """users 表里已有昵称的 uid（没昵称的等同于没有，需要补全）。"""
@@ -1858,9 +1881,9 @@ class WebChatScraper:
                     (rel_path, conv_id),
                 )
                 self._db_conn.commit()
-                print(f"  [*] 已保存会话头像")
+                print(log_text(f"  [*] 已保存会话头像"))
         except Exception as e:
-            print(f"  [!] 下载会话头像失败: {e}")
+            print(log_text(f"  [!] 下载会话头像失败: {e}"))
 
     async def _read_active_conv_spark(self):
         """读当前激活会话列表项上的火花：天数 + 图标地址。
@@ -1901,7 +1924,7 @@ class WebChatScraper:
         try:
             spark = await self._read_active_conv_spark()
         except Exception as exc:
-            print(f"  [!] 读取火花失败: {type(exc).__name__}")
+            print(log_text(f"  [!] 读取火花失败: {type(exc).__name__}"))
             return
         if spark is None:
             # 会话列表项还没渲染好：不动旧数据，免得把已有的火花清掉
@@ -1929,11 +1952,11 @@ class WebChatScraper:
         update_conversation_spark(self._db_conn, conv_id, days, icon or None, note or None)
         self._db_conn.commit()
         if note:
-            print(f"  [*] 火花：{note}，图标已保存" if icon else f"  [*] 火花：{note}")
+            print(log_text(f"  [*] 火花：{note}，图标已保存" if icon else f"  [*] 火花：{note}"))
         elif icon:
-            print(f"  [*] 火花 {days} 天，图标已保存")
+            print(log_text(f"  [*] 火花 {days} 天，图标已保存"))
         else:
-            print(f"  [*] 火花 {days} 天")
+            print(log_text(f"  [*] 火花 {days} 天"))
 
     def _mark_collected_at(self, conv_id, when=None):
         """记下这个会话本次采集第一次调用消息 API 的时刻（Unix 秒）。"""
@@ -1958,9 +1981,9 @@ class WebChatScraper:
         result = await self._find_and_click_conversation(clean_name)
         if not result.get("found"):
             dbg = result.get("names", [])
-            print(f"  [!] 无法找到会话「{clean_name}」，跳过 (DOM中有 {result.get('count', 0)} 个会话: {dbg})")
+            print(log_text(f"  [!] 无法找到会话「{clean_name}」，跳过 (DOM中有 {result.get('count', 0)} 个会话: {dbg})"))
             return
-        print(f"  [*] 已点击会话: {result.get('text', '')}")
+        print(log_text(f"  [*] 已点击会话: {result.get('text', '')}"))
 
         await asyncio.sleep(2)
 
@@ -1970,7 +1993,7 @@ class WebChatScraper:
             const title = active.querySelector('{SEL_CONV_TITLE}');
             return title ? title.textContent.trim() : '';
         }}""")
-        print(f"  [*] 当前活跃会话: {active_name or '(未检测到)'}")
+        print(log_text(f"  [*] 当前活跃会话: {active_name or '(未检测到)'}"))
 
         # Try to get real conversation ID from IM SDK
         real_conv_id = await self.page.evaluate("""() => {
@@ -1979,7 +2002,7 @@ class WebChatScraper:
         }""")
         if real_conv_id:
             conv_id = real_conv_id
-            print(f"  [*] 真实会话ID: {conv_id}")
+            print(log_text(f"  [*] 真实会话ID: {conv_id}"))
 
         # 全量模式：清除该会话的旧消息，避免残留已撤回或已删除的消息。
         # 但 DELETE 是先 commit 的，而后面的抓取可能一条都拿不到（回退到滚动模式却读不出
@@ -1990,7 +2013,7 @@ class WebChatScraper:
             backed_up = self._backup_conv_messages(conv_id)
             cur = self._db_conn.execute("DELETE FROM messages WHERE conv_id = ?", (conv_id,))
             if cur.rowcount > 0:
-                print(f"  [*] 全量模式：已清除该会话旧消息 {cur.rowcount} 条")
+                print(log_text(f"  [*] 全量模式：已清除该会话旧消息 {cur.rowcount} 条"))
 
         try:
             upsert_conversation(self._db_conn, conv_id, name=clean_name)
@@ -2006,7 +2029,7 @@ class WebChatScraper:
             await self._extract_and_save_user_info(conv_id)
 
             mode_str = "字段回填" if refresh else ("增量" if self.incremental else "全量")
-            print(f"  [*] 开始{mode_str}导出 (纯API模式)...")
+            print(log_text(f"  [*] 开始{mode_str}导出 (纯API模式)..."))
 
             # ── 纯 API 模式：拿到 short_id → API 直取全部消息 ──
             # short_id 是 imapi 分页请求的 field 3。代码历史上误称它 "cursor"，实际是
@@ -2014,7 +2037,7 @@ class WebChatScraper:
             short_id = await self._acquire_short_id(conv_id, clean_name)
 
             if not short_id:
-                print(f"  [!] 未能获取 short_id，跳过该会话（其它会话不受影响；已有消息会保留）")
+                print(log_text(f"  [!] 未能获取 short_id，跳过该会话（其它会话不受影响；已有消息会保留）"))
                 return
 
             # 真正开始用 API 取这个会话的消息了：记下此刻（本地时间）作为
@@ -2023,7 +2046,7 @@ class WebChatScraper:
             total_saved = await self._api_fetch_all_messages(
                 conv_id, short_id, incremental=self.incremental, refresh=refresh
             )
-            print(f"  [+] 共保存 {total_saved} 条消息")
+            print(log_text(f"  [+] 共保存 {total_saved} 条消息"))
         finally:
             if not refresh:
                 self._restore_conv_messages_if_empty(conv_id, backed_up)
@@ -2039,7 +2062,7 @@ class WebChatScraper:
           get_by_conversation 请求里偷。带重试；偷不到就放弃该会话（不再有滚动兜底）。
         """
         if conv_id.isdigit():
-            print(f"  [*] 群聊 short_id = conv_id ({conv_id})")
+            print(log_text(f"  [*] 群聊 short_id = conv_id ({conv_id})"))
             return conv_id
 
         for attempt in range(3):
@@ -2050,10 +2073,10 @@ class WebChatScraper:
             # 再重试也偷不到。这类会话在"全量重抓"里成批出现，省掉多余的清缓存+重载。
             si = await self._get_scroll_info()
             if si and not si.get("scrollable"):
-                print(f"  [*] 会话无可翻页历史（消息列表不可滚动），停止重试")
+                print(log_text(f"  [*] 会话无可翻页历史（消息列表不可滚动），停止重试"))
                 break
             if attempt < 2:
-                print(f"  [!] 第 {attempt + 1}/3 次未捕获到 short_id，重试...")
+                print(log_text(f"  [!] 第 {attempt + 1}/3 次未捕获到 short_id，重试..."))
         return None
 
     async def _steal_short_id_from_sdk(self, conv_id, clean_name):
@@ -2064,7 +2087,7 @@ class WebChatScraper:
         返回 short_id 字符串，偷不到返回 None。
         """
         # 1. 清除 SDK 本地缓存（localStorage/sessionStorage/IndexedDB，保留 cookies 以维持登录）
-        print(f"  [*] 清除 SDK 本地缓存...")
+        print(log_text(f"  [*] 清除 SDK 本地缓存..."))
         await self._clear_sdk_cache()
 
         # 2. 安装请求拦截器（在重新加载之前，确保捕获 SDK 的第一个 API 请求）
@@ -2135,10 +2158,10 @@ class WebChatScraper:
                             req_conv_id = result.get("convId", "")
                             if req_conv_id == conv_id:
                                 self._captured_api_cursor = result["cursor"]
-                                print(f"  [*] 捕获到 API cursor: {result['cursor']} (conv_id 匹配)")
+                                print(log_text(f"  [*] 捕获到 API cursor: {result['cursor']} (conv_id 匹配)"))
                                 cursor_captured_event.set()
                             else:
-                                print(f"  [!] 忽略不匹配的 API 请求: conv_id={req_conv_id} (期望 {conv_id})")
+                                print(log_text(f"  [!] 忽略不匹配的 API 请求: conv_id={req_conv_id} (期望 {conv_id})"))
                 except Exception:
                     pass
 
@@ -2146,7 +2169,7 @@ class WebChatScraper:
         self.page.on("request", capture_api_request)
         try:
             # 3. 重新加载聊天页面（SDK 内存缓存随页面销毁而清除）
-            print(f"  [*] 重新加载聊天页面...")
+            print(log_text(f"  [*] 重新加载聊天页面..."))
             await self.page.goto(CHAT_URL, wait_until="domcontentloaded")
             # 重载完也要先等几秒：列表只画出一部分时，马上找会话会找不到
             # （表现为「重新加载后未找到会话」）。等列表补齐再找，代价是这个会话慢几秒。
@@ -2154,21 +2177,21 @@ class WebChatScraper:
             await self._ensure_conv_list_loaded()
 
             # 4. 重新点击目标会话（触发 SDK 从 API 加载消息）
-            print(f"  [*] 重新点击会话: {clean_name}...")
+            print(log_text(f"  [*] 重新点击会话: {clean_name}..."))
             result = await self._find_and_click_conversation(clean_name)
             if not result.get("found"):
                 dbg = result.get("names", [])
-                print(f"  [!] 重新加载后未找到会话「{clean_name}」 (DOM: {result.get('count', 0)} items: {dbg})")
+                print(log_text(f"  [!] 重新加载后未找到会话「{clean_name}」 (DOM: {result.get('count', 0)} items: {dbg})"))
                 return None
-            print(f"  [*] 已重新点击: {result.get('text', '')}")
+            print(log_text(f"  [*] 已重新点击: {result.get('text', '')}"))
 
             # 5. 等待 SDK 发出 API 请求（缓存已清，应该很快）
-            print(f"  [*] 等待 SDK 发出 API 请求...")
+            print(log_text(f"  [*] 等待 SDK 发出 API 请求..."))
             try:
                 await asyncio.wait_for(cursor_captured_event.wait(), timeout=15)
             except asyncio.TimeoutError:
                 # 15 秒内没捕获到，尝试轻微滚动触发
-                print(f"  [*] 未立即捕获到，尝试滚动触发...")
+                print(log_text(f"  [*] 未立即捕获到，尝试滚动触发..."))
                 for i in range(50):
                     await self.page.evaluate("""() => {
                         const el = document.querySelector('[class*="messageMessageListlist"]');
@@ -2230,7 +2253,7 @@ class WebChatScraper:
                    SELECT * FROM temp.voice_transcription_backup"""
             )
             update_conversation_stats(conn, conv_id)
-            print(f"  [!] 本次全量抓取一条消息都没拿到，已还原原有的 {backed_up} 条旧消息")
+            print(log_text(f"  [!] 本次全量抓取一条消息都没拿到，已还原原有的 {backed_up} 条旧消息"))
         conn.execute("DROP TABLE IF EXISTS temp.msg_backup")
         conn.execute("DROP TABLE IF EXISTS temp.voice_transcription_backup")
         conn.commit()
@@ -2285,7 +2308,7 @@ class WebChatScraper:
                 }
             }
         }""")
-        print(f"  [*] 已清除 localStorage/sessionStorage/IndexedDB")
+        print(log_text(f"  [*] 已清除 localStorage/sessionStorage/IndexedDB"))
 
     async def _get_scroll_info(self):
         """获取滚动容器的详细状态。"""
@@ -2650,7 +2673,7 @@ class WebChatScraper:
                     [conv_id, conv_short_id, next_ts],
                 )
             except Exception as exc:
-                print(f"  [!] sec_uid 定向补取失败: {exc}")
+                print(log_text(f"  [!] sec_uid 定向补取失败: {exc}"))
                 break
 
             stats["pages"] += 1
@@ -2695,7 +2718,7 @@ class WebChatScraper:
 
         api_cursor = cursor
         next_ts = "9999999999999999"
-        print(f"  [*] API 直取模式: cursor={api_cursor}, 从最新开始向旧获取")
+        print(log_text(f"  [*] API 直取模式: cursor={api_cursor}, 从最新开始向旧获取"))
 
         # 3. 增量模式：获取已有消息的最旧时间戳
         existing_count = 0
@@ -2707,7 +2730,7 @@ class WebChatScraper:
             existing_count = row[0] or 0
             existing_oldest_ts = row[1] if row[1] else None
             if existing_count:
-                print(f"  [*] 增量模式: 已有 {existing_count} 条消息")
+                print(log_text(f"  [*] 增量模式: 已有 {existing_count} 条消息"))
 
         # 4. 循环分页获取所有消息
         sec_by_uid = {}  # sender_uid -> sec_uid，抓完后批量补全昵称/头像
@@ -2743,19 +2766,19 @@ class WebChatScraper:
                 except Exception as e:
                     if attempt < 2:
                         wait = (attempt + 1) * 5
-                        print(f"  [!] batch #{batch_num} 失败 (attempt {attempt+1}/3): {e}")
-                        print(f"  [*] 等待 {wait}s 后重试...")
+                        print(log_text(f"  [!] batch #{batch_num} 失败 (attempt {attempt+1}/3): {e}"))
+                        print(log_text(f"  [*] 等待 {wait}s 后重试..."))
                         await asyncio.sleep(wait)
                     else:
-                        print(f"  [!] batch #{batch_num} 连续 3 次失败，停止")
+                        print(log_text(f"  [!] batch #{batch_num} 连续 3 次失败，停止"))
                         has_more = False
 
             if batch_result and batch_result.get("error"):
-                print(f"  [!] batch #{batch_num} JS 端报错: {batch_result['error']}")
+                print(log_text(f"  [!] batch #{batch_num} JS 端报错: {batch_result['error']}"))
 
             if not batch_result or not batch_result.get("msgs"):
                 if has_more:
-                    print(f"  [*] API 返回空结果，停止")
+                    print(log_text(f"  [*] API 返回空结果，停止"))
                 break
 
             msgs = batch_result["msgs"]
@@ -2767,7 +2790,7 @@ class WebChatScraper:
             if batch_num <= 3:
                 ref_count = sum(1 for m in msgs if m.get("_ref_msg"))
                 if ref_count:
-                    print(f"  [debug] 发现 {ref_count} 条引用/回复消息")
+                    print(log_text(f"  [debug] 发现 {ref_count} 条引用/回复消息"))
 
             # 过滤掉不属于目标会话的消息（防止 cursor 错误导致拉到其他会话的数据）
             filtered_msgs = []
@@ -2777,7 +2800,7 @@ class WebChatScraper:
                     continue
                 filtered_msgs.append(m)
             if len(filtered_msgs) < len(msgs):
-                print(f"  [!] 过滤掉 {len(msgs) - len(filtered_msgs)} 条不属于当前会话的消息")
+                print(log_text(f"  [!] 过滤掉 {len(msgs) - len(filtered_msgs)} 条不属于当前会话的消息"))
             msgs = filtered_msgs
 
             # 转换 API 消息格式 → _store_messages 期望的格式
@@ -2955,13 +2978,13 @@ class WebChatScraper:
                 if newly_inserted == 0:
                     zero_saved_streak += 1
                     if zero_saved_streak >= 2:
-                        print(f"  [*] 增量模式: 连续 {zero_saved_streak} 批无新消息，已追上历史记录")
+                        print(log_text(f"  [*] 增量模式: 连续 {zero_saved_streak} 批无新消息，已追上历史记录"))
                         break
                 else:
                     zero_saved_streak = 0
 
             if not has_more:
-                print(f"  [*] 已到达聊天记录起点")
+                print(log_text(f"  [*] 已到达聊天记录起点"))
                 break
 
         # 气泡装饰：本会话遇到的全部 bubble_id 统一补一次。失败不影响消息。
@@ -2969,7 +2992,7 @@ class WebChatScraper:
             try:
                 await self._ensure_bubble_assets(bubble_ids)
             except Exception as exc:
-                print(f"  [bubble] 气泡装饰补全失败（消息已保存）: {type(exc).__name__}")
+                print(log_text(f"  [bubble] 气泡装饰补全失败（消息已保存）: {type(exc).__name__}"))
 
         if not refresh:
             # 合并转发资源沿用当前网页登录态；失败不影响已保存的消息。
@@ -2978,9 +3001,9 @@ class WebChatScraper:
                     self.page, self._db_conn, conv_id, api_cursor,
                 )
                 if any(forward_stats.values()):
-                    print(f"  [forward] 正文补全: {forward_stats}")
+                    print(log_text(f"  [forward] 正文补全: {forward_stats}"))
             except Exception as exc:
-                print(f"  [!] 合并转发补全失败（消息已保存）: {type(exc).__name__}")
+                print(log_text(f"  [!] 合并转发补全失败（消息已保存）: {type(exc).__name__}"))
 
         # 5. 原生语音识别使用同一浏览器上下文的 cookies；放在消息落库之后，
         # 只处理本次实际新增的语音。历史语音由面板里的独立回填任务处理，
@@ -2993,24 +3016,24 @@ class WebChatScraper:
                 )
                 if voice_stats.get("voices"):
                     print(
-                        "  [voice] 识别统计: "
+                        log_text("  [voice] 识别统计: "
                         f"总数={voice_stats['voices']} "
                         f"缓存={voice_stats['cached']} "
                         f"请求={voice_stats['requested']} "
                         f"成功={voice_stats['succeeded']} "
                         f"失败={voice_stats['failed']} "
-                        f"跳过={voice_stats['skipped']}"
+                        f"跳过={voice_stats['skipped']}")
                     )
             except Exception as e:
                 # 转写失败不应回滚已经抓到的聊天记录。
-                print(f"  [!] 原生语音识别失败（消息已保存）: {e}")
+                print(log_text(f"  [!] 原生语音识别失败（消息已保存）: {e}"))
 
         # 6. 补全发送者身份（群聊必需）。失败不能影响已抓到的消息。
         if not refresh:
             try:
                 await self._resolve_sender_identities(sec_by_uid)
             except Exception as e:
-                print(f"  [!] 补全发送者信息失败: {e}")
+                print(log_text(f"  [!] 补全发送者信息失败: {e}"))
 
         # 6.5 老消息漏掉的表情/卡片图不再在这里补：它是全库扫描，跟"刚抓完哪个会话"
         # 无关，挂在每个会话后面只是白扫（见 extract_all 收尾的 _backfill_missing_media）。
@@ -3024,17 +3047,17 @@ class WebChatScraper:
         if share_covers_saved:
             saved_bits.append(f"分享卡封面 {share_covers_saved} 张")
         if saved_bits:
-            print(f"  [media] 已存到本地: {'，'.join(saved_bits)}")
+            print(log_text(f"  [media] 已存到本地: {'，'.join(saved_bits)}"))
 
         # 7. 归一化 seq
-        print(f"  [*] 归一化消息序号 (按服务端排序)...")
+        print(log_text(f"  [*] 归一化消息序号 (按服务端排序)..."))
         count = self._normalize_message_order(conv_id)
-        print(f"  [*] 已归一化 {count} 条消息的序号")
+        print(log_text(f"  [*] 已归一化 {count} 条消息的序号"))
 
         elapsed = time.time() - start_time
         print(
-            f"  [*] API 获取完成: {total_fetched} 条消息, {total_saved} 条新增, "
-            f"{total_updated} 条更新, 耗时 {elapsed:.1f}s"
+            log_text(f"  [*] API 获取完成: {total_fetched} 条消息, {total_saved} 条新增, "
+            f"{total_updated} 条更新, 耗时 {elapsed:.1f}s")
         )
         return total_saved
 
@@ -3087,25 +3110,25 @@ class WebChatScraper:
         )
         if sec_stats["missing"]:
             print(
-                "[voice] 检测到语音消息缺少 sec_uid: "
+                log_text("[voice] 检测到语音消息缺少 sec_uid: "
                 f"{sec_stats['missing']} 条；"
                 f"从本地已有消息获取到 {sec_stats['mapped_sender_uids']} 个"
-                " sender_uid→sec_uid 映射"
+                " sender_uid→sec_uid 映射")
             )
         print(
-            "[voice] sec_uid 回填: "
+            log_text("[voice] sec_uid 回填: "
             f"检查消息={sec_stats['checked']} 缺失={sec_stats['missing']} "
             f"匹配发送者={sec_stats['mapped_sender_uids']} "
             f"已写入={sec_stats['updated']} "
-            f"无法补齐={sec_stats['unresolved']}"
+            f"无法补齐={sec_stats['unresolved']}")
         )
         grouped = {}
         for row in candidates:
             grouped.setdefault(str(row["conv_id"]), []).append(row)
 
         print(
-            f"[*] 历史语音回填: 数据库筛选到 {len(candidates)} 条待处理语音，"
-            f"涉及 {len(grouped)} 个会话"
+            log_text(f"[*] 历史语音回填: 数据库筛选到 {len(candidates)} 条待处理语音，"
+            f"涉及 {len(grouped)} 个会话")
         )
         if not grouped:
             return {"voices": 0, "cached": 0, "requested": 0,
@@ -3144,10 +3167,10 @@ class WebChatScraper:
             )
             remote_mapping.update(mapping)
             print(
-                "  [voice] sec_uid 定向补取: "
+                log_text("  [voice] sec_uid 定向补取: "
                 f"会话={conv_name} 目标发送者={lookup_stats['target_senders']} "
                 f"请求页数={lookup_stats['pages']} 命中={lookup_stats['matched']} "
-                f"未命中={lookup_stats['target_senders'] - lookup_stats['matched']}"
+                f"未命中={lookup_stats['target_senders'] - lookup_stats['matched']}")
             )
 
         if remote_mapping:
@@ -3155,10 +3178,10 @@ class WebChatScraper:
                 self._db_conn, candidates, extra_mapping=remote_mapping
             )
             print(
-                "[voice] 远程 sec_uid 回填: "
+                log_text("[voice] 远程 sec_uid 回填: "
                 f"匹配发送者={remote_stats['mapped_sender_uids']} "
                 f"已写入={remote_stats['updated']} "
-                f"无法补齐={remote_stats['unresolved']}"
+                f"无法补齐={remote_stats['unresolved']}")
             )
 
         # The rows may have been enriched by the remote lookup; regroup them
@@ -3183,16 +3206,16 @@ class WebChatScraper:
             for key, value in stats.items():
                 total[key] += value
             print(
-                f"  [voice] 回填会话完成: 总数={stats['voices']} "
+                log_text(f"  [voice] 回填会话完成: 总数={stats['voices']} "
                 f"请求={stats['requested']} 成功={stats['succeeded']} "
-                f"失败={stats['failed']} 跳过={stats['skipped']}"
+                f"失败={stats['failed']} 跳过={stats['skipped']}")
             )
 
         print(
-            "[voice] 历史回填完成: "
+            log_text("[voice] 历史回填完成: "
             f"总数={total['voices']} 请求={total['requested']} "
             f"成功={total['succeeded']} 失败={total['failed']} "
-            f"跳过={total['skipped']}"
+            f"跳过={total['skipped']}")
         )
         return total
 
@@ -3394,4 +3417,4 @@ class WebChatScraper:
             await self.context.close()
         if self.pw:
             await self.pw.stop()
-        print("[+] 浏览器已关闭")
+        print(log_text("[+] 浏览器已关闭"))

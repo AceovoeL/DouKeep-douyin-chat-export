@@ -16,6 +16,7 @@ import sqlite3
 import time
 
 from common import paths
+from common.i18n import log_text
 
 
 #: 另一个进程正占着库时，最多等这么久（秒）再报错。采集进程和后端读接口经常同时开着
@@ -159,7 +160,7 @@ def init_db():
                 continue                      # 旧库已经有这一列：正常
             # 别的错误（库被锁、库坏了、磁盘满…）：记下来，但别拦着启动 ——
             # 读端对缺列是容忍的（按「还没算过」处理），下次启动再补。
-            print(f"[!] 补列 {table}.{column} 失败：{exc}（下次启动会再试）")
+            print(log_text(f"[!] 补列 {table}.{column} 失败：{exc}（下次启动会再试）"))
     conn.commit()
     conn.close()
 

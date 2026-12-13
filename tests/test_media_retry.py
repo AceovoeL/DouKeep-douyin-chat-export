@@ -57,7 +57,7 @@ def test_expired_link_is_recorded_and_skipped_next_time(temp_db, media_dirs, mon
     conn = database.get_db()
     _seed_missing_cover(conn)
 
-    def fail(url, error_out=None):
+    def fail(url, error_out=None, created=None):
         if error_out is not None:
             error_out.append(_expired_403())
         return None
@@ -69,7 +69,7 @@ def test_expired_link_is_recorded_and_skipped_next_time(temp_db, media_dirs, mon
 
     calls = []
 
-    def unexpected(url, error_out=None):
+    def unexpected(url, error_out=None, created=None):
         calls.append(url)
         return None
 
@@ -85,7 +85,7 @@ def test_force_retries_the_ones_that_were_skipped(temp_db, media_dirs, monkeypat
     conn = database.get_db()
     _seed_missing_cover(conn)
 
-    def fail(url, error_out=None):
+    def fail(url, error_out=None, created=None):
         if error_out is not None:
             error_out.append(_expired_403())
         return None
@@ -95,13 +95,15 @@ def test_force_retries_the_ones_that_were_skipped(temp_db, media_dirs, monkeypat
 
     calls = []
 
-    def ok(url, error_out=None):
+    def ok(url, error_out=None, created=None):
         calls.append(url)
         rel = "card_icons/brought-back.jpg"
         target = os.path.join(card_icons.MEDIA_DIR, rel)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with open(target, "wb") as handle:
             handle.write(b"x" * 200)
+        if created is not None:
+            created.append(rel)
         return rel
 
     monkeypatch.setattr(card_icons, "save_card_icon", ok)

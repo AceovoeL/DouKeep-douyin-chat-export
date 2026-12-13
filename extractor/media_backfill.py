@@ -178,7 +178,7 @@ def iter_media_rows(conn, *, exclude: set[str] | None = None) -> list[dict]:
 
 def backfill_media(conn, *, limit: int | None = None, on_progress=None,
                    exclude: set[str] | None = None, force: bool = False,
-                   on_total=None) -> dict:
+                   on_total=None, on_item=None) -> dict:
     """把缺的表情/卡片图补下来，成功的那几条顺手写回 ``media_local_path``。
 
     ⚠️ 这个函数**必须在打开 ``conn`` 的同一个线程里跑**（sqlite3 的连接不能跨线程）。
@@ -195,6 +195,10 @@ def backfill_media(conn, *, limit: int | None = None, on_progress=None,
 
     on_total：待办条数定下来时回调一次，调用方拿它先把进度条的分母加上（不然会出现
     「已完成 1700 / 总数 61」这种对不上的数字）。
+
+    on_item：每处理完一条回调一次 on_item(msg_id, status, reason)，status 是
+    "ok" / "fail" / "skip"。面板拿它记「逐条明细」，用户能看到具体是哪一条
+    没下到、为什么。不传就什么也不做，命令行那边的行为不变。
     """
     rows = iter_media_rows(conn, exclude=exclude)
     if force:
@@ -206,17 +210,23 @@ def backfill_media(conn, *, limit: int | None = None, on_progress=None,
         signature = pending_signature(row)
         if not force and media_retry.should_skip(conn, row["msg_id"], "media", signature):
             skipped += 1
+            if on_item is not None:
+                on_item(row["msg_id"], "skip", "以前确认下不来（链接过期），这条跳过")
             continue
         pending.append((row, signature))
     if limit is not None:
         pending = pending[:limit]
-    result = {"total": len(pending), "ok": 0, "failed": 0, "skipped": skipped, "paths": {}}
+    result = {"total": len(pending), "ok": 0, "exists": 0, "failed": 0,
+              "skipped": skipped, "paths": {}}
     if on_total is not None:
         # 调用方（面板）要拿它先把「总数」加上去：否则进度条会拿这一二百条去对
         # 前面几十条，出现「已完成 1700 / 总数 61」这种对不上的数字。
         on_total(result["total"])
     for index, (row, signature) in enumerate(pending, start=1):
-        rel, source, error = attempt_row_media(row)
+        # created 只在这次真的写盘时才有内容：靠它分清「新存」和「以前就存好了」，
+        # 否则每点一次「下载历史图片」都会把本地早就有的那些又算一遍成功。
+        created: list = []
+        rel, source, error = attempt_row_media(row, created)
         if not rel:
             result["failed"] += 1
             # 记下来：链接过期的下次不再白试（见 common/media_retry.py）
@@ -230,9 +240,19 @@ def backfill_media(conn, *, limit: int | None = None, on_progress=None,
                 "media_url = COALESCE(NULLIF(media_url, ''), ?) WHERE msg_id = ?",
                 (rel, source, row["msg_id"]),
             )
-            result["ok"] += 1
+            if created:
+                result["ok"] += 1
+            else:
+                result["exists"] += 1
             result["paths"][row["msg_id"]] = rel
             media_retry.note_success(conn, row["msg_id"], "media")
+        if on_item is not None:
+            if not rel:
+                on_item(row["msg_id"], "fail", str(error or "没下到（地址多半已过期）"))
+            elif created:
+                on_item(row["msg_id"], "ok", "")
+            else:
+                on_item(row["msg_id"], "skip", "本地早就存好了，这次没下载")
         if on_progress is not None:
             on_progress(index, result)
     if result["ok"] or result["failed"]:
@@ -245,24 +265,25 @@ def backfill_row(row: dict) -> str | None:
     return backfill_row_media(row)[0]
 
 
-def backfill_row_media(row: dict) -> tuple[str | None, str | None]:
+def backfill_row_media(row: dict, created: list | None = None) -> tuple[str | None, str | None]:
     """补一条，返回 (相对路径, 这条用的原始下载地址)。"""
-    path, source, _error = attempt_row_media(row)
+    path, source, _error = attempt_row_media(row, created)
     return path, source
 
 
-def attempt_row_media(row: dict) -> tuple[str | None, str | None, BaseException | None]:
+def attempt_row_media(row: dict, created: list | None = None) -> tuple[str | None, str | None, BaseException | None]:
     """补一条，连失败原因一起带出来，给 media_retry 判断要不要再试。
 
     下载函数自己会把 403 / 网络错误吞掉只返回 None，所以用一个 errors 列表把异常
     接住（见 card_icons.save_card_icon 的 error_out）。
     """
     errors: list = []
-    path, source = _attempt_row_media(row, errors)
+    path, source = _attempt_row_media(row, errors, created)
     return path, source, (errors[0] if errors else None)
 
 
-def _attempt_row_media(row: dict, errors: list) -> tuple[str | None, str | None]:
+def _attempt_row_media(row: dict, errors: list,
+                       created: list | None = None) -> tuple[str | None, str | None]:
     """补一条，返回 (相对路径, 这条用的原始下载地址)。
 
     地址要一起带出来：老数据里 ``media_url`` 往往是空的（小火人当初就是当普通消息
@@ -277,7 +298,7 @@ def _attempt_row_media(row: dict, errors: list) -> tuple[str | None, str | None]
         if icons:
             first = None
             for url in icons:
-                rel = card_icons.save_card_icon(url, errors)
+                rel = card_icons.save_card_icon(url, errors, created=created)
                 if rel and first is None:
                     first = (rel, url)
             if first:
@@ -286,15 +307,15 @@ def _attempt_row_media(row: dict, errors: list) -> tuple[str | None, str | None]
         # 落地缓存。media_url 顺手记上原始链接，下次不再当成缺图。
         cover = share_cover_url(cj)
         if cover:
-            rel = card_icons.save_card_icon(cover, errors)
+            rel = card_icons.save_card_icon(cover, errors, created=created)
             if rel:
                 return rel, cover
         url = emoji_media_url(cj, row.get("media_url"))
-        return save_emoji_media(cj, row.get("media_url"), errors), url
+        return save_emoji_media(cj, row.get("media_url"), errors, created=created), url
     # 连载荷都没有的老表情：数据库里记着的地址就是唯一线索
     url = row.get("media_url")
     if row.get("msg_type") == 2 and isinstance(url, str) and url.startswith("http"):
-        return save_emoji_media({}, url), url
+        return save_emoji_media({}, url, created=created), url
     # SQL 那一步只是粗筛，这里把命中的"其它东西"挡掉
     return None, None
 
@@ -307,7 +328,8 @@ def emoji_media_url(cj: dict, row_url: str | None = None) -> str:
 
 
 def save_emoji_media(cj: dict, row_url: str | None = None,
-                    errors: list | None = None) -> str | None:
+                    errors: list | None = None,
+                    created: list | None = None) -> str | None:
     """下载表情图（明文 CDN 链接），存进 ``data/media/emoji/``。"""
     url = emoji_media_url(cj, row_url)
     if not url:
@@ -316,7 +338,7 @@ def save_emoji_media(cj: dict, row_url: str | None = None,
 
     os.makedirs(EMOJI_DIR, exist_ok=True)
     try:
-        return _save_emoji(url, EMOJI_DIR)
+        return _save_emoji(url, EMOJI_DIR, created=created)
     except Exception as exc:  # 过期链接 / 网络问题：这条补不了，别把整轮打断
         if errors is not None:
             errors.append(exc)

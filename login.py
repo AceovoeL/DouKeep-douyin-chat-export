@@ -10,7 +10,9 @@ PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 if PROJECT_DIR not in sys.path:
     sys.path.insert(0, PROJECT_DIR)
 
-from common import paths  # noqa: E402  (必须在 sys.path 调整之后)
+from common import paths
+from common.i18n import log_text
+  # noqa: E402  (必须在 sys.path 调整之后)
 
 PROFILE_DIR = paths.BROWSER_PROFILE
 DOUYIN_URL = "https://www.douyin.com/"
@@ -18,7 +20,7 @@ DOUYIN_URL = "https://www.douyin.com/"
 
 async def main():
     os.makedirs(PROFILE_DIR, exist_ok=True)
-    print("[*] 启动浏览器，请在弹出的窗口中扫码登录...")
+    print(log_text("[*] 启动浏览器，请在弹出的窗口中扫码登录..."))
 
     pw = await async_playwright().start()
     context = await pw.chromium.launch_persistent_context(
@@ -40,9 +42,9 @@ async def main():
     try:
         await page.goto(DOUYIN_URL, wait_until="commit", timeout=60000)
     except Exception as e:
-        print(f"[!] 页面加载较慢，继续等待登录: {e}")
+        print(log_text(f"[!] 页面加载较慢，继续等待登录: {e}"))
 
-    print("[*] 等待登录... (登录成功后自动关闭)")
+    print(log_text("[*] 等待登录... (登录成功后自动关闭)"))
     for _ in range(300):  # 5 min timeout
         # Read the cookie jar instead of document.cookie: sessionid is httpOnly
         # (invisible to document.cookie) and context.cookies() also survives the
@@ -53,19 +55,19 @@ async def main():
             await asyncio.sleep(1)
             continue
         if any(c.get("name") == "sessionid" and c.get("value") for c in cookies):
-            print("[+] 登录成功！")
+            print(log_text("[+] 登录成功！"))
             break
         await asyncio.sleep(1)
     else:
-        print("[-] 登录超时")
+        print(log_text("[-] 登录超时"))
         await context.close()
         await pw.stop()
         return
 
     await context.close()
     await pw.stop()
-    print(f"[+] 登录态已保存到 {PROFILE_DIR}")
-    print("[*] 回到控制面板继续采集即可。")
+    print(log_text(f"[+] 登录态已保存到 {PROFILE_DIR}"))
+    print(log_text("[*] 回到控制面板继续采集即可。"))
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from common.i18n import log_text
 
 OBJECT_URL_PATH = "/aweme/v1/im_communication/merge_msg_card/get_object_url/"
 WEB_OBJECT_URL_PATH = "/aweme/v1/web/im_communication/merge_msg_card/get_object_url/"
@@ -183,7 +184,7 @@ async def _materialize_forward_media(page, bodies, msg_id):
     from extractor.video_downloader import save_cenc_jobs
     video_stats = await save_cenc_jobs(page, jobs)
     if video_stats.get("ok") or video_stats.get("fail"):
-        print(f"  [forward] 视频补全 {msg_id}: {video_stats}")
+        print(log_text(f"  [forward] 视频补全 {msg_id}: {video_stats}"))
 
 
 def _complete(content, bodies):
@@ -220,7 +221,7 @@ async def backfill_uploaded_forwards(page, conn, conv_id, short_id):
                         page, content.get("inline_content") or raw.get("forwarded_bodies"), msg_id,
                     )
                 except Exception as media_exc:
-                    print(f"  [forward] 媒体补全失败 {msg_id}: {type(media_exc).__name__}")
+                    print(log_text(f"  [forward] 媒体补全失败 {msg_id}: {type(media_exc).__name__}"))
                 continue
             bodies = None
             if backup:
@@ -250,9 +251,9 @@ async def backfill_uploaded_forwards(page, conn, conv_id, short_id):
             try:
                 await _materialize_forward_media(page, bodies, msg_id)
             except Exception as media_exc:
-                print(f"  [forward] 媒体补全失败 {msg_id}: {type(media_exc).__name__}")
+                print(log_text(f"  [forward] 媒体补全失败 {msg_id}: {type(media_exc).__name__}"))
         except Exception as exc:
             stats["failed"] += 1
             # Exception messages can contain a signed URL/key. Log only the type.
-            print(f"  [forward] 正文补全失败 {msg_id}: {type(exc).__name__}")
+            print(log_text(f"  [forward] 正文补全失败 {msg_id}: {type(exc).__name__}"))
     return stats

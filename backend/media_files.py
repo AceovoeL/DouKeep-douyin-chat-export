@@ -26,6 +26,7 @@ from starlette.staticfiles import StaticFiles
 from common import card_icons
 
 from . import media_transcode
+from common.i18n import log_text
 
 log = logging.getLogger("app.media")
 
@@ -85,7 +86,7 @@ class MediaStaticFiles(StaticFiles):
         if not result.get("ok"):
             # Unsupported codec we cannot fix, ffmpeg missing, too long… —
             # serving the original is still better than a hard failure.
-            log.warning("转码失败 %s: %s", full_path, result.get("error"))
+            log.warning(log_text("转码失败 %s: %s"), full_path, result.get("error"))
             return None
 
         rendition = result.get("path")
@@ -93,7 +94,7 @@ class MediaStaticFiles(StaticFiles):
             return None
 
         if result.get("converted"):
-            log.info("已转码 %s → %s (%.2fs, %s)",
+            log.info(log_text("已转码 %s → %s (%.2fs, %s)"),
                      os.path.basename(full_path), os.path.basename(rendition),
                      result.get("seconds", 0.0), result.get("encoder", "?"))
         return FileResponse(rendition, media_type="video/mp4")

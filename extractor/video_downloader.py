@@ -181,7 +181,7 @@ def live_photo_jobs(conn, conv_id=None, limit=None):
 
 
 def ensure_live_photo_covers(conn, jobs, limit=None):
-    """把实况图缺的静态封面补下来（纯 HTTPS，不用浏览器）。返回补好的张数。
+    """把实况图缺的静态封面补下来（纯 HTTPS，不用浏览器）。返回**这次新补下来**的张数。
 
     「实况图」是封面 + 小视频两段；只把小视频拉下来，查看器里封面还得退化成消息
     自带的那张模糊缩略图，所以补小视频的同一轮里顺手把封面也补上。任务清单是现成
@@ -205,7 +205,10 @@ def ensure_live_photo_covers(conn, jobs, limit=None):
         cj = _content_json(row["raw_data"]) if row else {}
         if not cj:
             continue
-        path = download_direct_media(cj, job.get("file_id") or msg_id)
+        # report 区分「这次真下下来的」和「磁盘上本来就有的」：只把新的算进补封面张数，
+        # 否则每轮采集的日志里都是同一个数（用户 2026-12-13 反馈的那类问题）。
+        report = {"new": 0, "exists": 0}
+        path = download_direct_media(cj, job.get("file_id") or msg_id, report=report)
         if not path:
             # 链接过期（403）之类：记下来，别每次采集都为了它再试一遍
             failed += 1
@@ -220,7 +223,7 @@ def ensure_live_photo_covers(conn, jobs, limit=None):
             (path, msg_id),
         )
         media_retry.note_success(conn, msg_id, "live_cover")
-        done += 1
+        done += int(report.get("new") or 0)
     if done or failed:
         conn.commit()
     return done
@@ -385,10 +388,20 @@ async def save_cenc_jobs(page, jobs, *, conn=None, progress_cb=None,
                                 "log": log, "stopped": True}
                 out_rel = f"videos/{file_id}.mp4"
                 out_abs = os.path.join(VIDEOS_DIR, f"{file_id}.mp4")
+                # 这一条的结果：随进度回调带给面板，面板拿它记逐条明细。
+                item_status, item_reason = "ok", ""
                 # 「已完成」必须是结构完整的 mp4：历史上留下的残缺文件会被这里认出来并重下。
                 if _looks_like_complete_mp4(out_abs):
                     _record_saved(conn, msg_id, kind, out_rel)
                     skipped += 1
+                    if progress_cb:
+                        progress_cb({
+                            "ok": ok, "fail": fail, "skipped": skipped,
+                            "total": total, "current": str(file_id),
+                            "last_error": last_error,
+                            "item": {"id": str(file_id), "status": "skip",
+                                     "reason": "本地已经有完整的文件"},
+                        })
                     continue
                 if os.path.exists(out_abs):
                     log.append(f"    [!] {file_id} 已有的文件不完整，重新下载")
@@ -407,6 +420,8 @@ async def save_cenc_jobs(page, jobs, *, conn=None, progress_cb=None,
                             "ok": ok, "fail": fail, "skipped": skipped,
                             "total": total, "current": str(file_id),
                             "last_error": last_error,
+                            "item": {"id": str(file_id), "status": "fail",
+                                     "reason": "抖音没返回可下载的地址（多半已过期）"},
                         })
                     continue
                 try:
@@ -421,10 +436,12 @@ async def save_cenc_jobs(page, jobs, *, conn=None, progress_cb=None,
                         # 断线 / 读到一半断开：签名地址这会儿还有效，等整轮跑完再补一次，
                         # 用户就不用再点一遍「下载历史视频」。
                         retry_queue.append((url, skey, file_id, kind, msg_id))
+                        item_status, item_reason = "skip", "连接断了，这轮末尾再补一次"
                         log.append(f"    [~] {file_id} 连接断了，这轮末尾再补一次")
                     else:
                         fail += 1
                         last_error = f"{file_id}: {e}"
+                        item_status, item_reason = "fail", str(e)
                         log.append(f"    [-] {last_error}")
                         # 普通视频失败也要记：否则每一轮补下载都重新去要地址、重下一遍，
                         # 没有退避也没有上限（地址过期的视频会一直白跑）。
@@ -434,6 +451,8 @@ async def save_cenc_jobs(page, jobs, *, conn=None, progress_cb=None,
                         "ok": ok, "fail": fail, "skipped": skipped,
                         "total": total, "current": str(file_id),
                         "last_error": last_error,
+                        "item": {"id": str(file_id), "status": item_status,
+                                 "reason": item_reason},
                     })
     # 断线的那些再走一轮：地址是同一批签名 URL，还来得及，补上就不用用户再点一次。
     if retry_queue:
@@ -450,10 +469,12 @@ async def save_cenc_jobs(page, jobs, *, conn=None, progress_cb=None,
                             "skipped": skipped, "log": log, "stopped": True}
             out_rel = f"videos/{file_id}.mp4"
             out_abs = os.path.join(VIDEOS_DIR, f"{file_id}.mp4")
+            retry_status, retry_reason = "ok", ""
             if _looks_like_complete_mp4(out_abs):
                 # 上一轮其实已经写完了，只是最后一步报错
                 _record_saved(conn, msg_id, kind, out_rel)
                 skipped += 1
+                retry_status, retry_reason = "skip", "上一轮其实已经写完了"
             else:
                 try:
                     enc = await asyncio.to_thread(_download, url, 60)
@@ -465,6 +486,7 @@ async def save_cenc_jobs(page, jobs, *, conn=None, progress_cb=None,
                 except Exception as e:
                     fail += 1
                     last_error = f"{file_id}: {e}"
+                    retry_status, retry_reason = "fail", str(e)
                     log.append(f"    [-] {last_error}")
                     media_retry.note_failure(conn, msg_id, kind, exc=e)
             if progress_cb:
@@ -472,6 +494,8 @@ async def save_cenc_jobs(page, jobs, *, conn=None, progress_cb=None,
                     "ok": ok, "fail": fail, "skipped": skipped,
                     "total": total, "current": str(file_id),
                     "last_error": last_error,
+                    "item": {"id": str(file_id), "status": retry_status,
+                             "reason": retry_reason},
                 })
 
     if conn is not None:

@@ -556,7 +556,7 @@ def test_video_backfill_no_op_run_is_reported(monkeypatch, job_state):
         return info
 
     info = asyncio.run(scenario())
-    assert info is not None and "没有成功" in info["message"]
+    assert info is not None and "没有任何视频下载成功" in info["message"]
 
 
 def test_save_cenc_jobs_gate_pauses_and_stops(tmp_path, monkeypatch):
@@ -604,7 +604,7 @@ def test_image_backfill_reports_failure_and_pauses(temp_db, monkeypatch, job_sta
     conn.commit()
     conn.close()
 
-    def boom(url, out_dir):
+    def boom(url, out_dir, created=None):
         raise RuntimeError("cdn 403")
 
     monkeypatch.setattr(web_scraper, "_save_emoji", boom)

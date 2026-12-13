@@ -19,6 +19,7 @@ import urllib.error
 from common import net_retry
 from common.paths import EMOJI_DIR, IMAGES_DIR, MEDIA_DIR, VIDEOS_DIR, VOICE_DIR
 from common.tls import client_context
+from common.i18n import log_text
 
 media_log = logging.getLogger("app.media")
 
@@ -189,26 +190,38 @@ _MAGIC = {
 }
 #: 认不出文件头的类型（没有登记魔数的扩展名）至少要有这么多字节才算写完了
 _MIN_MEDIA_BYTES = 100
+#: 上面那些文件头合在一起：判断「这份文件写完没有」时**不按扩展名查**，
+#: 只要内容像其中任何一种媒体就算数（扩展名是猜的，经常和内容对不上）。
+_ALL_MAGICS = tuple({magic for magics in _MAGIC.values() for magic in magics})
 
 
 def _looks_complete(path: str) -> bool:
-    """文件存在、而且文件头对得上它的扩展名，才算「已经下载好」。
+    """文件存在、而且内容像一份写完了的媒体文件，才算「已经下载好」。
 
     只看「文件在不在、大小是不是大于 0」是不够的：写盘中途被打断会留下一个半截文件，
-    那种文件照样「存在且非空」，于是被永远当成已下载，用户看到的是一张永远显示不出来的
-    图。有魔数可认的类型按文件头判断（不卡字节数，避免误伤很小的正常文件）；认不出的
-    类型退回看大小。
+    那种文件照样「存在且非空」，于是被永远当成已下载，用户看到的是一张永远显示不出来的图。
+
+    判定**只认内容、不认扩展名**。存档名里的扩展名是从链接尾巴猜出来的（链接里没有扩展名
+    时一律写成 .png），而抖音给的表情 / 图片其实是 webp，于是 xxx.png 里躺着 webp 数据。
+    以前按「扩展名对应的文件头」核对，这种文件每次都被判成「没下好」，于是每点一次
+    「下载转发聊天记录历史资源」都把同一批图重新下一遍、重新写一遍，面板上永远报同一个
+    「本次新存 243 个」（用户 2026-12-13 反馈）。
     """
     try:
         if not os.path.isfile(path) or os.path.getsize(path) <= 0:
             return False
-        ext = os.path.splitext(path)[1].lower()
-        magics = _MAGIC.get(ext)
-        if not magics:
-            return os.path.getsize(path) >= _MIN_MEDIA_BYTES
         with open(path, "rb") as handle:
             head = handle.read(12)
-        return any(head.startswith(magic) for magic in magics)
+        # 多数格式的魔数在文件开头；mp4 / heic 的 "ftyp" 前面还有 4 字节长度，所以从
+        # 第 5 个字节起也认一次（不然真正的视频文件永远被当成「没下好」）。
+        if any(
+            head.startswith(magic) or head[4:].startswith(magic)
+            for magic in _ALL_MAGICS
+        ):
+            return True
+        # 文件头一个都对不上（没见过的格式）：按字节数兜底，别让它每轮都被重下一遍。
+        # 真正的空文件、写盘被打断留下的几字节碎片仍然会被认成「没下好」。
+        return os.path.getsize(path) >= _MIN_MEDIA_BYTES
     except OSError:
         return False
 
@@ -230,45 +243,90 @@ def _atomic_write(path: str, data: bytes) -> None:
         raise
 
 
+def _note_created(created, rel) -> None:
+    """记下「这次真的写了一个新文件」（本来就是它的、直接跳过时不记）。
+
+    面板要能分清「本次新存」和「以前就存好了」。以前两者混成一个数，于是每点一次
+    「下载转发聊天记录历史资源」都报同一个「存下资源 435 个」（用户 2026-12-13 反馈）。
+    """
+    if created is not None and rel:
+        created.append(rel)
+
+
+def _bump(report, key, count: int = 1) -> None:
+    """给调用方的统计字典加个数（没传就什么都不做）。"""
+    if report is None or not count:
+        return
+    try:
+        report[key] = int(report.get(key, 0)) + int(count)
+    except (TypeError, ValueError):
+        pass
+
+
+def _note_result(report, created, rel) -> None:
+    """把一次下载的结果记进统计：真写下来的算 new，本地本来就有的算 exists。"""
+    if report is None or not rel:
+        return
+    _bump(report, "new" if created else "exists")
+
+
 def _existing_media(directory, prefix, names, exts=(".jpg", ".png", ".webp", ".gif", ".mp4")):
-    """目录里已经躺着这几个（不带扩展名的）名字时，返回它的相对路径。"""
+    """目录里已经躺着这几个名字时，返回它的相对路径。
+
+    名字可能是「不带扩展名的主名」（owxAKAF...），也可能是链接尾巴上本来就带扩展名的
+    完整文件名（hotstick_card.png）：后者先按原样找，别拼成 hotstick_card.png.jpg。
+    """
     for name in names:
         if not name:
             continue
-        for ext in exts:
-            path = os.path.join(directory, f"{name}{ext}")
-            if _looks_complete(path):
-                return f"{prefix}/{name}{ext}"
+        candidates = [name] if _has_image_ext(name) else []
+        candidates.extend(f"{name}{ext}" for ext in exts)
+        for candidate in candidates:
+            if _looks_complete(os.path.join(directory, candidate)):
+                return f"{prefix}/{candidate}"
     return None
 
 
-def _save_emoji(url, emoji_dir):
+def _save_emoji(url, emoji_dir, *, created=None):
     import hashlib
     from urllib.parse import urlparse
 
     path = urlparse(url).path
-    ext = os.path.splitext(path)[1].lower()
-    if ext not in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
-        ext = ".png"
+    url_ext = os.path.splitext(path)[1].lower()
+    if url_ext not in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
+        url_ext = ".png"
     # 优先用链接里那截名字（owxAKAF...）；给不出才退回路径哈希（老行为）。
-    # 名字里本来就带扩展名时直接用，别再拼一次。
     named = _server_image_name(url)
     base = named or hashlib.md5(path.encode("utf-8")).hexdigest()[:16]
-    filename = base if (named and _has_image_ext(base)) else f"{base}{ext}"
-    target = os.path.join(emoji_dir, filename)
-    rel = f"emoji/{filename}"
-    if _looks_complete(target):
-        return rel
+    # 名字里带扩展名时先摘掉：扩展名是猜的，同一个表情可能存成 .png 也可能存成 .webp，
+    # 两种都算「已经有了」（以前只认算出来的那一个名字，于是每轮都重下一遍）。
+    stem = os.path.splitext(base)[0] if _has_image_ext(base) else base
+    existing = _existing_media(
+        emoji_dir, "emoji", (stem, base), _MEDIA_EXTS + (".bmp", ".heic"),
+    )
+    if existing:
+        return existing
     data = fetch_with_retries(url)
     if len(data) < 100:
         return None
     os.makedirs(emoji_dir, exist_ok=True)
+    # 扩展名按真正的文件头定（抖音的表情大半是 webp，链接尾巴却常常没有扩展名）。
+    _kind, ext = _detect_media_format(data)
+    if ext == ".heic":
+        ext = url_ext
+    filename = f"{stem}{ext}"
+    target = os.path.join(emoji_dir, filename)
+    rel = f"emoji/{filename}"
     # 残缺文件（上次写盘被打断）在这里会被 _looks_complete 认出来并重新写一遍。
+    if _looks_complete(target):
+        return rel
     _atomic_write(target, data)
+    _note_created(created, rel)
     return rel
 
 
-def _save_image(origin_url, skey_hex, server_id, img_dir, video_dir=None):
+def _save_image(origin_url, skey_hex, server_id, img_dir, video_dir=None,
+                *, created=None):
     """Download AES-GCM ciphertext and store the decrypted image or mp4.
 
     存档名优先用链接里那截名字（见 :func:`_server_image_name`），给不出才退回消息号；
@@ -308,13 +366,13 @@ def _save_image(origin_url, skey_hex, server_id, img_dir, video_dir=None):
     target_dir = video_dir if kind == "video" else img_dir
     prefix = "videos" if kind == "video" else "images"
     # 视频文件名保持「消息号」（见 docstring），只有图片用链接里的名字。
-    # 链接里的名字本来就带扩展名时（hotstick_card.png）直接用它，别再拼一次。
+    # 扩展名一律按解密出来的文件头定：链接尾巴上那个（hotstick_card.png）可能是错的，
+    # 照抄的话文件名和内容就对不上（.png 里躺着 webp），以后判断「下过没有」会翻车。
     if kind == "video":
         filename = f"{server_id}{ext}"
-    elif named:
-        filename = named if _has_image_ext(named) else f"{named}{ext}"
     else:
-        filename = f"{server_id}{ext}"
+        stem = os.path.splitext(named)[0] if (named and _has_image_ext(named)) else named
+        filename = f"{stem or server_id}{ext}"
     target = os.path.join(target_dir, filename)
     # 重名不覆盖：同名的另一张图（罕见）加一小截链接哈希区分开。
     if _looks_complete(target):
@@ -331,6 +389,7 @@ def _save_image(origin_url, skey_hex, server_id, img_dir, video_dir=None):
     # 先写临时文件再改名：中途被打断不会在正式文件名下留下半截文件（那种文件会被
     # 下一轮当成「已下载」跳过，用户看到的是一张永远显示不出来的图）。
     _atomic_write(target, plain)
+    _note_created(created, f"{prefix}/{filename}")
     return f"{prefix}/{filename}"
 
 
@@ -354,6 +413,8 @@ def find_local_media(server_id, url=None):
     if not sid and not named:
         return None
     names = tuple(n for n in (named, sid, f"srv_{sid}" if sid else "") if n)
+    # 判定口径和图片 / 表情 / 视频那边一致（见 _looks_complete）：写盘中途被打断留下的
+    # 半截文件不算「已下载」，否则它会被永远当成已下好，用户看到的是一张显示不出来的图。
     folders = (
         (IMAGES_DIR, "images"),
         (VIDEOS_DIR, "videos"),
@@ -364,9 +425,12 @@ def find_local_media(server_id, url=None):
         if not os.path.isdir(folder):
             continue
         for name in names:
+            # 只按「主名 + 扩展名」找。链接尾巴本来就带扩展名的那种（same.jpg）不在这里
+            # 认，因为两条不同的图可能叫同一个名字：那种要下载下来比内容（见 _save_image
+            # 的「重名不覆盖」），不能只看文件名在不在。
             for ext in _MEDIA_EXTS:
                 path = os.path.join(folder, f"{name}{ext}")
-                if os.path.isfile(path) and os.path.getsize(path) > 0:
+                if _looks_complete(path):
                     return f"{prefix}/{name}{ext}"
     return None
 
@@ -425,11 +489,15 @@ def _is_voice_payload(cj, resource):
     return bool(cj.get("tkey") and not cenc_video(cj))
 
 
-def download_direct_media(cj, server_id):
+def download_direct_media(cj, server_id, *, report=None):
     """Fetch attachments that do not need the story play-info API.
 
     Encrypted origin URLs (images / in-chat mp4) are decrypted with resource_url.skey.
     Emoji and voice use plaintext CDN URLs. Returns a relative path or None.
+
+    report：给一个 dict 就顺手记账 —— "new" 是这次真正写下来的文件数，"exists" 是
+    本地本来就有、这次没下载的数量。面板靠这两个数分开说「本次新存」和「以前就存好了」，
+    否则每点一次都报同一个数。
     """
     resource = cj.get("resource_url") if isinstance(cj.get("resource_url"), dict) else {}
     origin = _first_url(resource.get("origin_url_list"))
@@ -437,25 +505,31 @@ def download_direct_media(cj, server_id):
     hint = _first_url(cj.get("url")) or origin
     existing = find_local_media(server_id, hint)
     if existing:
+        _bump(report, "exists")
         return existing
     sid = media_file_id(server_id)
     if not sid or not isinstance(cj, dict):
         return None
     awe = str(cj.get("aweType", ""))
+    # 只有「这次真的写盘」才会往这里塞东西，用来分清 new / exists。
+    created: list = []
     try:
         if awe in _EMOJI_TYPES:
             url = _first_url(cj.get("url"))
-            path = _save_emoji(url, EMOJI_DIR) if url else None
+            path = _save_emoji(url, EMOJI_DIR, created=created) if url else None
             if path:
-                media_log.info("表情 %s → %s", sid, path)
+                media_log.info(log_text("表情 %s → %s"), sid, path)
+            _note_result(report, created, path)
             return path
         skey = resource.get("skey")
         if awe in _IMAGE_TYPES and skey and origin:
-            path = _save_image(origin, skey, sid, IMAGES_DIR, VIDEOS_DIR)
+            path = _save_image(origin, skey, sid, IMAGES_DIR, VIDEOS_DIR,
+                               created=created)
             if path:
-                media_log.info("解密媒体 %s → %s", sid, path)
+                media_log.info(log_text("解密媒体 %s → %s"), sid, path)
             else:
-                media_log.warning("解密媒体失败 %s（密文过短或无法识别）", sid)
+                media_log.warning(log_text("解密媒体失败 %s（密文过短或无法识别）"), sid)
+            _note_result(report, created, path)
             return path
         if _is_voice_payload(cj, resource):
             voice_url = _first_url(resource)
@@ -464,18 +538,20 @@ def download_direct_media(cj, server_id):
             os.makedirs(VOICE_DIR, exist_ok=True)
             target = os.path.join(VOICE_DIR, f"{sid}.mpeg")
             rel = f"voice/{sid}.mpeg"
-            if os.path.isfile(target) and os.path.getsize(target) > 0:
+            if _looks_complete(target):
+                _bump(report, "exists")
                 return rel
             data = fetch_with_retries(voice_url)
             if len(data) <= 100:
-                media_log.warning("语音下载为空 %s", sid)
+                media_log.warning(log_text("语音下载为空 %s"), sid)
                 return None
             with open(target, "wb") as f:
                 f.write(data)
-            media_log.info("语音 %s → %s", sid, rel)
+            media_log.info(log_text("语音 %s → %s"), sid, rel)
+            _bump(report, "new")
             return rel
     except Exception as exc:
-        media_log.warning("补拉媒体失败 %s: %s", sid, type(exc).__name__)
+        media_log.warning(log_text("补拉媒体失败 %s: %s"), sid, type(exc).__name__)
         return None
     return None
 
@@ -553,8 +629,12 @@ def collect_live_photo_jobs(raw=None, bodies=None):
     return jobs
 
 
-def materialize_bodies(bodies, *, fetch=True, budget=None):
-    """Decrypt direct attachments for merged-record bodies. CENC videos are skipped."""
+def materialize_bodies(bodies, *, fetch=True, budget=None, stats=None):
+    """Decrypt direct attachments for merged-record bodies. CENC videos are skipped.
+
+    stats：给一个 dict 就记 "new"（这次真写下来的）和 "exists"（本地本来就有的）
+    两个数，调用方据此分开报「本次新存」和「以前就存好了」。
+    """
     budget = budget if budget is not None else [DIRECT_FETCH_BUDGET]
     paths = {}
     for body in bodies or []:
@@ -564,9 +644,11 @@ def materialize_bodies(bodies, *, fetch=True, budget=None):
         if not sid:
             continue
         path = find_local_media(sid)
-        if not path and fetch:
+        if path:
+            _bump(stats, "exists")
+        elif fetch:
             budget[0] -= 1
-            path = download_direct_media(body_content(body), sid)
+            path = download_direct_media(body_content(body), sid, report=stats)
         if path:
             paths[sid] = path
     return paths
@@ -584,27 +666,42 @@ def _body_cover_url(cj):
     return None
 
 
-def _save_body_card_assets(bodies):
-    """转发正文里卡片自带的图：分享卡封面、群邀请卡群头像、豆包卡封面等。"""
-    from common.card_icons import save_card_icon, save_card_icons
+def _save_body_card_assets(bodies, *, stats=None):
+    """转发正文里卡片自带的图：分享卡封面、群邀请卡群头像、豆包卡封面等。
 
-    saved = 0
+    返回 {"new", "exists", "failed"}：new 是这次真写下来的张数，exists 是本地早就
+    有的张数（以前两者一起算成「存下」，于是每轮都报同一个数）。传了 stats 就把这
+    两个数累加进去。
+    """
+    from common.card_icons import card_icon_urls, save_card_icon
+
+    result = {"new": 0, "exists": 0, "failed": 0}
     for body in bodies or []:
         cj = body_content(body)
         if not isinstance(cj, dict):
             continue
         try:
-            saved += len(save_card_icons(cj) or [])
+            targets = list(card_icon_urls(cj) or [])
         except Exception:
-            pass
+            targets = []
         url = _body_cover_url(cj)
-        if url:
+        if url and url not in targets:
+            targets.append(url)
+        for target_url in targets:
+            created: list = []
             try:
-                if save_card_icon(url):
-                    saved += 1
+                rel = save_card_icon(target_url, created=created)
             except Exception:
-                pass
-    return saved
+                rel = None
+            if not rel:
+                result["failed"] += 1
+            elif created:
+                result["new"] += 1
+            else:
+                result["exists"] += 1
+    _bump(stats, "new", result["new"])
+    _bump(stats, "exists", result["exists"])
+    return result
 
 
 def materialize_forward_card(raw, *, fetch=True, budget=None):
@@ -614,14 +711,29 @@ def materialize_forward_card(raw, *, fetch=True, budget=None):
     原视频和实况图的小视频要先在登录态里换签名地址，归视频那条线的转发任务处理
     （见 video_downloader.pending_cenc_jobs 的 forwarded_only）。
 
-    返回 {"bodies": 内嵌消息数, "saved": 本地已有的附件数, "covers": 卡片图张数}。
+    返回 {"bodies", "new", "existing", "failed", "saved", "covers"}：new 是**这次
+    真正新存下来**的素材数（附件 + 卡片图），existing 是本地早就有的数量，saved 与
+    new 同值（老调用方的名字，保留）。面板只报 new，所以再点一次不会又冒出同一串
+    数字（用户 2026-12-13 反馈）。
     """
     bodies = list(iter_message_bodies(raw) or [])
     if not bodies:
-        return {"bodies": 0, "saved": 0, "covers": 0}
-    saved = materialize_bodies(bodies, fetch=fetch, budget=budget)
-    covers = _save_body_card_assets(bodies) if fetch else 0
-    return {"bodies": len(bodies), "saved": len(saved), "covers": covers}
+        return {"bodies": 0, "new": 0, "existing": 0, "failed": 0,
+                "saved": 0, "covers": 0}
+    stats = {"new": 0, "exists": 0}
+    materialize_bodies(bodies, fetch=fetch, budget=budget, stats=stats)
+    if fetch:
+        covers = _save_body_card_assets(bodies, stats=stats)
+    else:
+        covers = {"new": 0, "exists": 0, "failed": 0}
+    return {
+        "bodies": len(bodies),
+        "new": stats["new"],
+        "existing": stats["exists"],
+        "failed": covers["failed"],
+        "saved": stats["new"],
+        "covers": covers["new"],
+    }
 
 
 def ensure_row_media(row, conn=None, *, fetch=True, budget=None):
@@ -631,7 +743,8 @@ def ensure_row_media(row, conn=None, *, fetch=True, budget=None):
     current = row.get("media_local_path")
     if current:
         abs_path = os.path.join(MEDIA_DIR, current) if not os.path.isabs(str(current)) else current
-        if os.path.isfile(abs_path) and os.path.getsize(abs_path) > 0:
+        # 和别处同一套判定：半截文件不算「已下载」，否则它会一直挡住重新下载。
+        if _looks_complete(abs_path):
             return row
     sid = media_file_id(row.get("msg_id") or row.get("server_message_id"))
     cj = _object(_object(row.get("raw_data")).get("content_json")) or _object(row.get("content"))

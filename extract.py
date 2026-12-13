@@ -11,6 +11,7 @@
 import asyncio
 import sys
 import os
+from common.i18n import log_text
 
 sys.path.insert(0, os.path.dirname(__file__))
 
@@ -88,7 +89,7 @@ async def run():
         await scraper.launch()
         logged_in = await scraper.wait_for_login()
         if not logged_in:
-            print("[-] 未能登录，退出")
+            print(log_text("[-] 未能登录，退出"))
             return 2  # non-zero exit so the panel surfaces this as a failure
 
         if args["mode"] == "discover":
@@ -119,7 +120,7 @@ async def run():
             }
             with open(out_path, "w", encoding="utf-8") as f:
                 _json.dump(payload, f, ensure_ascii=False, indent=2)
-            print(f"[+] 会话列表已写入 {out_path}")
+            print(log_text(f"[+] 会话列表已写入 {out_path}"))
         elif args["mode"] == "voice_backfill":
             await scraper.backfill_voice_transcriptions(args["name_filter"])
         elif args["mode"] == "refresh_fields":
@@ -132,10 +133,10 @@ async def run():
         return 0
 
     except KeyboardInterrupt:
-        print("\n[*] 用户中断")
+        print(log_text("\n[*] 用户中断"))
         return 130
     except Exception as e:
-        print(f"\n[-] 错误: {e}")
+        print(log_text(f"\n[-] 错误: {e}"))
         import traceback
         traceback.print_exc()
         return 1
