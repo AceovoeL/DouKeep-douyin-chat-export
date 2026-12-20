@@ -21,3 +21,4 @@ tmp-pytest/
 CLAUDE.md
 TECHNICAL.md
 frontend/node_modules/
+.dsh-ops/

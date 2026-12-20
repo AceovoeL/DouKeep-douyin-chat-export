@@ -112,7 +112,8 @@ async function loadDetail() {
       controller ? { signal: controller.signal } : undefined)
     if (!res.ok) throw new Error(String(res.status))
     const data = await res.json()
-    if (id) detailCache.set(id, data)
+    // 只缓存完整结果：补全正文后重新打开弹窗，仍能取到新内容。
+    if (id && data.complete) detailCache.set(id, data)
     return data
   } finally {
     if (timer) clearTimeout(timer)

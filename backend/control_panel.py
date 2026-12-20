@@ -207,6 +207,12 @@ _forward_media_state = {
     "video_ok": 0,
     "video_skipped": 0,
     "video_fail": 0,
+    "body_total": 0,
+    "body_done": 0,
+    "body_ok": 0,
+    "body_fail": 0,
+    "body_skipped": 0,
+    "phase": "media",
     "message": "",
     "started_at": None,
     "finished_at": None,
@@ -1034,6 +1040,7 @@ async def restore_schedule_on_startup():
 
 class ScrapeRequest(BaseModel):
     incremental: bool = True
+    refresh_fields: bool = False
     filter: str = ""
     conversations: list[str] | None = None  # selected nicknames; overrides filter
 
@@ -2168,6 +2175,12 @@ async def forward_media_status():
         "video_ok": _forward_media_state["video_ok"],
         "video_skipped": _forward_media_state.get("video_skipped", 0),
         "video_fail": _forward_media_state["video_fail"],
+        "body_total": _forward_media_state.get("body_total", 0),
+        "body_done": _forward_media_state.get("body_done", 0),
+        "body_ok": _forward_media_state.get("body_ok", 0),
+        "body_fail": _forward_media_state.get("body_fail", 0),
+        "body_skipped": _forward_media_state.get("body_skipped", 0),
+        "phase": _forward_media_state.get("phase", "media"),
         # 「本次新增保存资源 N 个」= 图片 / 表情 / 封面 + 视频；只数这次真正写下来的文件。
         # existing 是本地早就有的（以前它被混进 resources，于是每点一次都是同一个数）。
         "resources": _forward_media_state.get("resources", 0),
@@ -2204,12 +2217,126 @@ async def forward_media_backfill_start():
     return {"status": "started"}
 
 
+def _note_forward_body_result(msg_id, status, detail=""):
+    state = _forward_media_state
+    if status == "already":
+        return
+    state["body_done"] += 1
+    if status == "ok":
+        state["body_ok"] += 1
+        state["details"].add(f"转发正文 {msg_id}", "ok", "正文已补全")
+    elif status == "failed":
+        state["body_fail"] += 1
+        state["details"].add(f"转发正文 {msg_id}", "fail", "正文补全失败")
+    else:
+        state["body_skipped"] += 1
+    state["message"] = (
+        f"正在补全转发正文：{state['body_done']} / {state['body_total']} 条，"
+        f"已补全 {state['body_ok']} 条"
+    )
+
+
+def _fail_forward_bodies(count, reason):
+    if count <= 0:
+        return
+    state = _forward_media_state
+    state["body_done"] += count
+    state["body_fail"] += count
+    state["details"].add("转发正文", "fail", f"{count} 条补全失败：{reason}")
+
+
+async def _backfill_forward_bodies(targets):
+    """用同一个网页登录态补全缺失的合并转发正文。"""
+    from backend.database import get_db
+    from extractor.forwarded import backfill_uploaded_forwards
+    from extractor.web_scraper import WebChatScraper
+
+    state = _forward_media_state
+    state["phase"] = "body"
+    state["message"] = f"正在补全转发正文：0 / {state['body_total']} 条"
+    scraper = None
+    conn = get_db()
+    changed = False
+    try:
+        if not await _wait_while_job_paused(state):
+            return
+        scraper = WebChatScraper()
+        await scraper.launch()
+        if not await scraper.wait_for_login():
+            _fail_forward_bodies(state["body_total"] - state["body_done"], "需要重新登录抖音")
+            return
+        await scraper.navigate_to_chat()
+        for target in targets:
+            if not await _wait_while_job_paused(state):
+                return
+            conv_id = target["conv_id"]
+            try:
+                row = conn.execute(
+                    "SELECT name FROM conversations WHERE conv_id = ?", (conv_id,)
+                ).fetchone()
+                name = str(row[0] or conv_id) if row else conv_id
+                if conv_id.isdigit():
+                    short_id = conv_id
+                else:
+                    short_id = await scraper._acquire_short_id(conv_id, name)
+            except Exception:
+                short_id = None
+            if not short_id:
+                _fail_forward_bodies(target["count"], "未取到会话编号")
+                continue
+            before = state["body_done"]
+            wanted = set(target.get("msg_ids") or ())
+
+            def _on_result(msg_id, status, detail=""):
+                nonlocal changed
+                if status == "already" and msg_id not in wanted:
+                    return
+                if status == "ok":
+                    changed = True
+                if status == "already":
+                    status = "skipped"
+                _note_forward_body_result(msg_id, status, detail)
+
+            async def _gate():
+                return await _wait_while_job_paused(state)
+
+            stats = None
+            try:
+                stats = await backfill_uploaded_forwards(
+                    scraper.page, conn, conv_id, short_id,
+                    gate=_gate, on_result=_on_result,
+                )
+            except Exception as exc:
+                print(f"[forward] 正文补全失败 {conv_id}: {type(exc).__name__}")
+            if stats is not None and stats.get("stopped"):
+                return
+            handled = state["body_done"] - before
+            if stats is not None and handled >= target["count"]:
+                continue
+            remaining = target["count"] - handled
+            if remaining > 0:
+                _fail_forward_bodies(remaining, "正文补全中断")
+    finally:
+        if scraper is not None:
+            try:
+                await asyncio.wait_for(scraper.close(), timeout=10)
+            except Exception:
+                pass
+        conn.close()
+        if changed:
+            from backend.forwarded import clear_forward_cache
+
+            clear_forward_cache()
+
+
 async def _run_forward_media_backfill():
-    """把合并转发卡片里内嵌消息的图片/表情下载到本地（已有的文件直接跳过）。"""
+    """补全合并转发正文，并下载其中的图片、表情和视频（已有的直接跳过）。"""
     _forward_media_state.update({
         "status": "running", "total": 0, "done": 0, "ok": 0, "exists": 0,
         "failed": 0, "resources": 0,
         "video_total": 0, "video_ok": 0, "video_skipped": 0, "video_fail": 0,
+        "body_total": 0, "body_done": 0, "body_ok": 0, "body_fail": 0,
+        "body_skipped": 0, "phase": "scan",
         "message": "正在扫描合并转发记录……", "started_at": time.time(),
         "finished_at": None, "paused": False, "stop": False,
     })
@@ -2252,16 +2379,44 @@ async def _run_forward_media_backfill():
 
     try:
         from backend.database import get_db
+        from extractor.forwarded import missing_body_conversations
 
         conn = get_db()
         try:
-            rows = [row[0] for row in conn.execute(
-                "SELECT raw_data FROM messages WHERE raw_data LIKE '%aweType%13600%' "
-                "OR raw_data LIKE '%forwarded_bodies%'"
-            )]
+            forward_rows = [
+                tuple(row) for row in conn.execute(
+                    "SELECT msg_id, conv_id, raw_data FROM messages WHERE raw_data LIKE '%aweType%13600%' "
+                    "OR raw_data LIKE '%forwarded_bodies%'"
+                )
+            ]
         finally:
             conn.close()
+        body_targets = missing_body_conversations(forward_rows)
+        _forward_media_state["body_total"] = sum(t["count"] for t in body_targets)
+        _forward_media_state["total"] = len(forward_rows)
+        _forward_media_state["message"] = f"待处理合并转发记录 {len(forward_rows)} 条"
+        if body_targets and not _forward_media_state.get("stop"):
+            try:
+                await _backfill_forward_bodies(body_targets)
+            except Exception as exc:
+                _fail_forward_bodies(
+                    _forward_media_state["body_total"] - _forward_media_state["body_done"],
+                    "补全中断",
+                )
+                print(f"[forward] 正文补全中断：{type(exc).__name__}")
+        if _forward_media_state["body_ok"]:
+            conn = get_db()
+            try:
+                rows = [row[0] for row in conn.execute(
+                    "SELECT raw_data FROM messages WHERE raw_data LIKE '%aweType%13600%' "
+                    "OR raw_data LIKE '%forwarded_bodies%'"
+                )]
+            finally:
+                conn.close()
+        else:
+            rows = [r[2] for r in forward_rows]
         _forward_media_state["total"] = len(rows)
+        _forward_media_state["phase"] = "media"
         _forward_media_state["message"] = f"待处理合并转发记录 {len(rows)} 条"
         for start in range(0, len(rows), 20):
             if _forward_media_state.get("stop"):
@@ -2287,6 +2442,7 @@ async def _run_forward_media_backfill():
         if not stopped and not _forward_media_state.get("stop"):
             from extractor.video_downloader import JobStopped, backfill as video_backfill
 
+            _forward_media_state["phase"] = "video"
             _forward_media_state["message"] = "正在解析合并转发记录中的视频地址……"
 
             def _video_progress(p):
@@ -2344,19 +2500,24 @@ async def _run_forward_media_backfill():
         resources = attachments + videos_ok
         _forward_media_state["resources"] = resources
         done_cards = int(_forward_media_state["done"] or 0)
+        body_ok = int(_forward_media_state.get("body_ok") or 0)
+        body_fail = int(_forward_media_state.get("body_fail") or 0)
+        body_note = f"补全正文 {body_ok} 条"
+        if body_fail:
+            body_note += f"（失败 {body_fail} 条）"
         if resources:
-            summary = f"共处理转发记录 {done_cards} 条，本次新增保存资源 {resources} 个"
+            summary = f"共处理转发记录 {done_cards} 条，{body_note}，本次新增保存资源 {resources} 个"
             if videos_ok:
                 summary += (
                     f"（其中图片、表情与封面 {attachments} 个，视频 {videos_ok} 个）"
                 )
         elif existing or videos_skipped:
             summary = (
-                f"共处理转发记录 {done_cards} 条，本次无新增文件："
+                f"共处理转发记录 {done_cards} 条，{body_note}，本次无新增文件："
                 f"相关资源此前已保存（{existing + videos_skipped} 个）"
             )
         else:
-            summary = f"共处理转发记录 {done_cards} 条，未发现可下载的资源"
+            summary = f"共处理转发记录 {done_cards} 条，{body_note}，未发现可下载的资源"
         extra = []
         # 只有「本次确实存了新增文件」时才补一句「另有 N 个资源此前已保存」；否则上面那句
         # 已经说清楚了，重复两遍反而看不懂。
@@ -4074,7 +4235,9 @@ async def start_scrape(req: ScrapeRequest):
     effective_filter = ",".join(req.conversations) if req.conversations else req.filter
 
     cmd = [sys.executable, "-u", "extract.py"]
-    if req.incremental:
+    if req.refresh_fields:
+        cmd.append("--refresh-fields")
+    elif req.incremental:
         cmd.append("--incremental")
     if effective_filter:
         cmd.extend(["--filter", effective_filter])
@@ -4091,7 +4254,10 @@ async def start_scrape(req: ScrapeRequest):
     _scrape_state["kind"] = "scrape"
     _scrape_state["started_at"] = time.time()
     _scrape_state["finished_at"] = None
-    _scrape_state["message"] = f"{'增量' if req.incremental else '全量'}采集"
+    if req.refresh_fields:
+        _scrape_state["message"] = "字段回填"
+    else:
+        _scrape_state["message"] = f"{'增量' if req.incremental else '全量'}采集"
     if req.conversations:
         _scrape_state["message"] += f" ({len(req.conversations)} 个会话)"
     elif req.filter:

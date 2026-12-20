@@ -197,9 +197,46 @@ def _complete(content, bodies):
         return False
 
 
-async def backfill_uploaded_forwards(page, conn, conv_id, short_id):
-    """Fill archived resources after scraping; failed retrieval leaves rows intact."""
+def missing_body_conversations(rows):
+    """带资源包但本地没有完整正文的合并转发，按会话统计条数。
+
+    rows 是 (msg_id, conv_id, raw_data) 序列。只统计新格式（带 upload_key_list）；
+    旧格式没有可下载的资源，仍由本地原始消息解析。
+    """
+    grouped = {}
+    for msg_id, conv_id, raw_data in rows:
+        try:
+            raw = _object(raw_data)
+            content = _object(raw.get("content_json"))
+        except (ValueError, TypeError):
+            continue
+        if str(content.get("aweType")) != "13600" or not content.get("upload_key_list"):
+            continue
+        if _complete(content, content.get("inline_content")) or _complete(content, raw.get("forwarded_bodies")):
+            continue
+        key = str(conv_id or "")
+        entry = grouped.setdefault(key, {"conv_id": key, "count": 0, "msg_ids": []})
+        entry["count"] += 1
+        entry["msg_ids"].append(str(msg_id))
+    return list(grouped.values())
+
+
+async def backfill_uploaded_forwards(page, conn, conv_id, short_id, *, gate=None, on_result=None):
+    """Fill archived resources after scraping; failed retrieval leaves rows intact.
+
+    gate 是异步回调，返回 False 时中途停止；on_result(msg_id, status, detail)
+    用来报告每条结果，status 为 ok / already / failed / skipped。
+    """
     stats = {"succeeded": 0, "failed": 0, "cached": 0}
+
+    def report(msg_id, status, detail=""):
+        if on_result is None:
+            return
+        try:
+            on_result(msg_id, status, detail)
+        except Exception:
+            pass
+
     backup = conn.execute(
         "SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='msg_backup'"
     ).fetchone()
@@ -208,6 +245,9 @@ async def backfill_uploaded_forwards(page, conn, conv_id, short_id):
         "AND raw_data LIKE '%upload_key_list%' ORDER BY timestamp DESC", (conv_id,),
     ).fetchall()
     for row in rows:
+        if gate is not None and not await gate():
+            stats["stopped"] = True
+            break
         msg_id, original_raw = row[0], row[1]
         try:
             raw = _object(original_raw)
@@ -222,7 +262,9 @@ async def backfill_uploaded_forwards(page, conn, conv_id, short_id):
                     )
                 except Exception as media_exc:
                     print(log_text(f"  [forward] 媒体补全失败 {msg_id}: {type(media_exc).__name__}"))
+                report(msg_id, "already")
                 continue
+            fetched = False
             bodies = None
             if backup:
                 old = conn.execute("SELECT raw_data FROM temp.msg_backup WHERE msg_id=?", (msg_id,)).fetchone()
@@ -236,8 +278,10 @@ async def backfill_uploaded_forwards(page, conn, conv_id, short_id):
                 async with asyncio.timeout(60):
                     bodies = await fetch_web_uploaded_bodies(page, content, access_chain=chain)
                 if not bodies:
+                    report(msg_id, "skipped", "empty")
                     continue
                 stats["succeeded"] += 1
+                fetched = True
             raw["forwarded_bodies"] = bodies
             # Preserve content_json and avoid overwriting a concurrently changed row.
             cur = conn.execute("UPDATE messages SET raw_data=? WHERE msg_id=? AND raw_data=?",
@@ -245,15 +289,19 @@ async def backfill_uploaded_forwards(page, conn, conv_id, short_id):
             conn.commit()
             if cur.rowcount == 0:
                 # 这行在补全期间被采集流程改写了：这次没写进去，不该算成功。
-                stats["succeeded"] -= 1
+                if fetched:
+                    stats["succeeded"] -= 1
                 stats["skipped"] = stats.get("skipped", 0) + 1
+                report(msg_id, "skipped", "changed")
                 continue
+            report(msg_id, "ok")
             try:
                 await _materialize_forward_media(page, bodies, msg_id)
             except Exception as media_exc:
                 print(log_text(f"  [forward] 媒体补全失败 {msg_id}: {type(media_exc).__name__}"))
         except Exception as exc:
             stats["failed"] += 1
+            report(msg_id, "failed", type(exc).__name__)
             # Exception messages can contain a signed URL/key. Log only the type.
             print(log_text(f"  [forward] 正文补全失败 {msg_id}: {type(exc).__name__}"))
     return stats

@@ -3352,17 +3352,39 @@ class WebChatScraper:
                         "SELECT content, raw_data FROM messages WHERE msg_id = ?", (msg_id,)
                     ).fetchone()
                     if old is not None:
-                        payload = json.dumps(msg, ensure_ascii=False)
-                        if (old["content"] or "") != (content or "") and old["raw_data"]:
-                            # 重抓到的正文和上次不一样（典型情况：抓完之后才被撤回，
-                            # 服务端已经把正文换成了 Recall Content Hided）。旧版本
-                            # 塞进 previous_capture，别把原文直接丢掉。
+                        old_capture = None
+                        previous_capture = None
+                        if old["raw_data"]:
                             try:
-                                merged = json.loads(payload)
-                                merged["previous_capture"] = old["raw_data"]
-                                payload = json.dumps(merged, ensure_ascii=False)
+                                old_capture = json.loads(old["raw_data"])
                             except (ValueError, TypeError):
-                                pass
+                                old_capture = None
+                        if isinstance(old_capture, dict):
+                            previous_capture = old_capture.get("previous_capture")
+                            old_capture = {
+                                key: value for key, value in old_capture.items()
+                                if key != "previous_capture"
+                            }
+                        changed = (old["content"] or "") != (content or "")
+                        if not changed and isinstance(old_capture, dict):
+                            for key in (
+                                "msg_type", "content_json", "ref_msg", "modify",
+                                "type_code", "awe_type", "is_recalled", "visible",
+                                "image_src", "card_icon_dir", "share_cover_dir",
+                            ):
+                                if old_capture.get(key) != msg.get(key):
+                                    changed = True
+                                    break
+                        snapshot = previous_capture
+                        if changed and snapshot is None and old["raw_data"]:
+                            if isinstance(old_capture, dict):
+                                snapshot = json.dumps(old_capture, ensure_ascii=False)
+                            else:
+                                snapshot = old["raw_data"]
+                        payload_obj = dict(msg)
+                        if snapshot is not None:
+                            payload_obj["previous_capture"] = snapshot
+                        payload = json.dumps(payload_obj, ensure_ascii=False)
                         conn.execute(
                             """UPDATE messages SET content = ?, msg_type = ?, media_url = ?,
                                    timestamp = ?, seq = ?, raw_data = ?, ref_msg = ?

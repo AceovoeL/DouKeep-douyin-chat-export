@@ -2354,14 +2354,17 @@ select, input[type=text], input[type=password], textarea {
     <h2><span data-i18n="scraperTitle">采集</span> <span class="status status-idle" id="scrapeStatus" data-i18n="idle">闲置</span></h2>
     <div class="row">
       <div class="toggle">
-        <input type="radio" name="mode" id="modeIncr" value="incremental" checked>
+        <input type="radio" name="mode" id="modeIncr" value="incremental" checked onchange="syncScrapeModeDesc()">
         <label for="modeIncr" data-i18n="incremental">增量</label>
-        <input type="radio" name="mode" id="modeFull" value="full">
+        <input type="radio" name="mode" id="modeFull" value="full" onchange="syncScrapeModeDesc()">
         <label for="modeFull" data-i18n="full">全量</label>
+        <input type="radio" name="mode" id="modeFields" value="refresh_fields" onchange="syncScrapeModeDesc()">
+        <label for="modeFields" data-i18n="fieldBackfill">字段回填</label>
       </div>
       <button class="btn btn-primary" id="scrapeBtn" onclick="startScrape()" data-i18n="start">开始</button>
       <button class="btn btn-danger" id="stopBtn" onclick="stopScrape()" style="display:none" data-i18n="stop">停止</button>
     </div>
+    <div class="meta" style="margin-top:8px" id="scrapeModeDesc" data-i18n="incrementalDesc">只抓新消息，保留本地已有记录，速度较快；不勾选会话时处理全部会话。</div>
     <div class="conv-list-toolbar" style="margin-top:10px;">
       <span data-i18n="selectConvsLabel">选择会话:</span>
       <a href="#" onclick="selectAllConvs('scrape',true);return false;" data-i18n="selectAll">全选</a>
@@ -2423,7 +2426,7 @@ select, input[type=text], input[type=password], textarea {
       </div>
       <div class="dl-list" id="forwardDetailsList" hidden></div>
     </div>
-    <div class="meta" data-i18n="forwardMediaHint">含原图、表情包、实况图封面、分享卡封面和视频。</div>
+    <div class="meta" data-i18n="forwardMediaHint">含正文、原图、表情包、实况图封面、分享卡封面和视频。</div>
 
     <div class="row" style="margin-top:10px">
       <button class="btn btn-primary" id="videoBackfillBtn" onclick="startVideoBackfill()" data-i18n="videoBackfillBtn">下载历史视频</button>
@@ -3094,6 +3097,10 @@ const T = {
     scraperTitle: '采集',
     incremental: '增量',
     full: '全量',
+    fieldBackfill: '字段回填',
+    incrementalDesc: '只抓新消息，保留本地已有记录，速度较快；不勾选会话时处理全部会话。',
+    fullDesc: '先清空本地该会话的旧消息，再从抖音重新抓取现有记录（抖音通常只保留约一年）；不勾选会话时处理全部会话。',
+    fieldBackfillDesc: '不清空已有消息，只补全抖音还能返回的消息字段和撤回、编辑等操作标记；不勾选会话时处理全部会话。',
     start: '开始',
     stop: '停止',
     voiceBackfillTitle: '语音转写补充',
@@ -3442,13 +3449,17 @@ const T = {
     backfillBtn: '下载历史图片',
     autoDownloadForward: '新采集消息自动下载转发聊天记录资源到本地',
     forwardBackfillBtn: '下载转发聊天记录历史资源',
-    forwardMediaHint: '含原图、表情包、实况图封面、分享卡封面和视频。',
+    forwardMediaHint: '含正文、原图、表情包、实况图封面、分享卡封面和视频。',
     forwardBackfillRunning: (done, total) => '处理中：已完成 ' + done + ' / ' + total + ' 条',
+    forwardBodyBackfillRunning: (done, total) => '补全正文：已完成 ' + done + ' / ' + total + ' 条',
     backfillRunning: (done, total) => '下载中：已完成 ' + done + ' / ' + total,
     backfillDone: (ok, exists, fail, skipped) => '完成：新增保存 ' + ok + ' 个，本地已有 ' + exists + ' 个'
       + (fail ? '，失败 ' + fail + ' 个' : '')
       + (skipped ? '，跳过 ' + skipped + ' 条（此前已确认无法下载）' : ''),
-    forwardBackfillDone: (done, fresh, old, fail) => '完成：共处理转发记录 ' + done + ' 条，'
+    forwardBackfillDone: (done, fresh, old, fail, bodyOk, bodyFail) => '完成：共处理转发记录 ' + done + ' 条，'
+      + '补全正文 ' + (bodyOk || 0) + ' 条'
+      + (bodyFail ? '（失败 ' + bodyFail + ' 条）' : '')
+      + '，'
       + (fresh ? '本次新增保存资源 ' + fresh + ' 个' : '本次无新增文件')
       + (old ? '，另有 ' + old + ' 个资源此前已保存' : '')
       + (fail ? '，' + fail + ' 个视频下载失败' : ''),
@@ -3804,6 +3815,10 @@ const T = {
     scraperTitle: 'Scraper',
     incremental: 'Incremental',
     full: 'Full',
+    fieldBackfill: 'Field backfill',
+    incrementalDesc: 'Fetches only new messages and keeps existing local records, so it is faster; processes all conversations when none are selected.',
+    fullDesc: 'Clears each selected conversation locally first, then fetches what Douyin currently has (Douyin usually keeps about one year); processes all conversations when none are selected.',
+    fieldBackfillDesc: 'Keeps existing messages and refreshes the fields and action flags (such as recall and edit) of messages Douyin still returns; processes all conversations when none are selected.',
     start: 'Start',
     stop: 'Stop',
     voiceBackfillTitle: 'Voice transcription backfill',
@@ -4148,13 +4163,17 @@ const T = {
     backfillBtn: 'Backfill historical images',
     autoDownloadForward: 'Auto-download merged-forward attachments for newly scraped messages',
     forwardBackfillBtn: 'Backfill merged-forward attachments',
-    forwardMediaHint: 'Includes original images, emoji, live photo covers, share card covers and videos.',
+    forwardMediaHint: 'Includes message bodies, original images, emoji, live photo covers, share card covers and videos.',
     forwardBackfillRunning: (done, total) => 'Processing: ' + done + ' / ' + total + ' records completed',
+    forwardBodyBackfillRunning: (done, total) => 'Completing bodies: ' + done + ' / ' + total + ' records processed',
     backfillRunning: (done, total) => 'Downloading: ' + done + ' / ' + total + ' processed',
     backfillDone: (ok, exists, fail, skipped) => 'Done: ' + ok + ' newly saved, ' + exists + ' already present locally'
       + (fail ? ', ' + fail + ' failed' : '')
       + (skipped ? ', ' + skipped + ' skipped (previously confirmed unavailable)' : ''),
-    forwardBackfillDone: (done, fresh, old, fail) => 'Done: ' + done + ' merged-forward records processed, '
+    forwardBackfillDone: (done, fresh, old, fail, bodyOk, bodyFail) => 'Done: ' + done + ' merged-forward records processed, '
+      + (bodyOk || 0) + ' bodies completed'
+      + (bodyFail ? ' (' + bodyFail + ' failed)' : '')
+      + ', '
       + (fresh ? fresh + ' resources newly saved' : 'no new files in this run')
       + (old ? ', ' + old + ' resources had been saved previously' : '')
       + (fail ? ', ' + fail + ' videos failed to download' : ''),
@@ -5197,19 +5216,32 @@ async function loadDiscoverLog() {
 }
 
 async function startScrape() {
-  const incremental = document.getElementById('modeIncr').checked;
+  const mode = (document.querySelector('input[name="mode"]:checked') || {}).value || 'incremental';
+  const incremental = mode === 'incremental';
+  const refresh_fields = mode === 'refresh_fields';
   const conversations = [...selectedMap.scraper];
-  if (!incremental && !(await openConfirmModal('confirmFullScrape'))) {
+  if (mode === 'full' && !(await openConfirmModal('confirmFullScrape'))) {
     return;
   }
   const r = await fetch('/panel/api/scrape', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({ incremental, conversations }),
+    body: JSON.stringify({ incremental, refresh_fields, conversations }),
   });
   if (await handleQueueResponse(r)) return;      // 有别的长任务在跑：弹窗排队，不启动
   document.getElementById('scrapeBtn').disabled = true;
   loadStatus();
+}
+
+/* 模式下方那行说明跟着选中的模式变（写回 data-i18n，切换语言时 applyI18n 也会用对的那条） */
+function syncScrapeModeDesc() {
+  const el = document.getElementById('scrapeModeDesc');
+  if (!el) return;
+  const mode = (document.querySelector('input[name="mode"]:checked') || {}).value || 'incremental';
+  const key = mode === 'full' ? 'fullDesc' : (mode === 'refresh_fields' ? 'fieldBackfillDesc' : 'incrementalDesc');
+  el.setAttribute('data-i18n', key);
+  const v = T[lang] && T[lang][key];
+  if (typeof v === 'string') el.textContent = v;
 }
 
 async function startVoiceBackfill() {
@@ -6169,7 +6201,7 @@ async function applySchedule() {
   await postSchedule({
     enabled,
     rule: schedUIToRule(),
-    incremental: document.getElementById('modeIncr').checked,
+    incremental: !document.getElementById('modeFull').checked,
     conversations: [...selectedMap.schedule],
   });
 }
@@ -6178,7 +6210,7 @@ async function applyCronExpr() {
   await postSchedule({
     enabled: document.getElementById('scheduleEnabled').checked,
     cron: getCronExpr(),
-    incremental: document.getElementById('modeIncr').checked,
+    incremental: !document.getElementById('modeFull').checked,
     conversations: [...selectedMap.schedule],
   });
 }
@@ -7132,7 +7164,9 @@ async function pollForwardMediaBackfill() {
     syncJobButtons('forwardMediaBackfill', running, running);
     if (running) {
       setDynText(document.getElementById('forwardMediaBackfillMsg'),
-        t('forwardBackfillRunning', d.done || 0, d.total || 0));
+        d.phase === 'body'
+          ? t('forwardBodyBackfillRunning', d.body_done || 0, d.body_total || 0)
+          : t('forwardBackfillRunning', d.done || 0, d.total || 0));
       if (!forwardMediaPollTimer) forwardMediaPollTimer = setInterval(pollForwardMediaBackfill, 1500);
     } else {
       if (forwardMediaPollTimer) { clearInterval(forwardMediaPollTimer); forwardMediaPollTimer = null; }
@@ -7140,7 +7174,8 @@ async function pollForwardMediaBackfill() {
         // 分开报「本次新存」和「以前就存好了」：以前两样混在一起，再点一次还是同一个数。
         setDynText(document.getElementById('forwardMediaBackfillMsg'), t('forwardBackfillDone',
           d.done || 0, d.resources || 0,
-          (d.existing || 0) + (d.video_skipped || 0), d.video_fail || 0));
+          (d.existing || 0) + (d.video_skipped || 0), d.video_fail || 0,
+          d.body_ok || 0, d.body_fail || 0));
       } else if (status === 'failed') {
         setDynText(document.getElementById('forwardMediaBackfillMsg'), d.message || '');
       }
@@ -11152,6 +11187,7 @@ window.fetch = function(url, opts) {
 // 尤其是下面的登录判断，它一旦没跑，用户就会看到一个永远填不对的密码框。
 try {
   applyI18n();
+  syncScrapeModeDesc();
   buildSchedulePicks();
   updateDatabaseFileName(document.getElementById('databaseImportFile'));
   applyExportNameStyle(readStore('panel-export-name-style', 'full'));

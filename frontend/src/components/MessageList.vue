@@ -71,7 +71,7 @@
         <div v-if="hasOlder && !loading" class="msg-load-more" @click="loadOlder">
           ⬆ 加载更早消息
         </div>
-        <template v-for="(msg, index) in messages" :key="msg.msg_id">
+        <template v-for="(msg, index) in displayMessages" :key="msg.msg_id">
         <!-- 时间分隔条：和上一条隔了 5 分钟以上时，在两条消息中间居中补一个
              完整时间（年月日时分），布局跟系统通知一样。
              消息本身不画（镜像通知、空载荷）时也不插 —— 没有内容却挂一颗时间
@@ -263,6 +263,14 @@
                 <span class="msg-system-ref-title">{{ sysRefCache[msg.msg_id].title }}</span>
               </div>
               <pre v-if="showJsonToggle && expandedRaw[msg.msg_id]" class="msg-json-body">{{ formatRaw(msg) }}</pre>
+              <button
+                v-if="showBackfillToggle && hasBackfillPrevious(msg)"
+                type="button"
+                class="msg-backfill-toggle msg-backfill-toggle-system"
+                :class="{ active: showingBackfill[msg.msg_id] }"
+                :aria-pressed="showingBackfill[msg.msg_id] ? 'true' : 'false'"
+                @click.stop="toggleBackfillView(msg.msg_id)"
+              >{{ showingBackfill[msg.msg_id] ? '查看原有消息' : '查看字段回填后的消息' }}</button>
             </div>
           </template>
           <!-- 普通消息 -->
@@ -693,6 +701,14 @@
                 </template>
                 {{ formatTime(msg.timestamp) }}
               </div>
+              <button
+                v-if="showBackfillToggle && hasBackfillPrevious(msg)"
+                type="button"
+                class="msg-backfill-toggle"
+                :class="{ active: showingBackfill[msg.msg_id] }"
+                :aria-pressed="showingBackfill[msg.msg_id] ? 'true' : 'false'"
+                @click.stop="toggleBackfillView(msg.msg_id)"
+              >{{ showingBackfill[msg.msg_id] ? '查看原有消息' : '查看字段回填后的消息' }}</button>
               <!-- 调试：展开查看 raw_data（合并转发弹窗里同样可用，截图导出时隐藏） -->
               <template v-if="showJsonToggle">
                 <button
@@ -740,6 +756,7 @@ import {
   MODIFY_KIND_LABELS, MODIFY_KIND_TITLES, isVoiceMsg, getVoiceUrl, getVoiceDuration,
   getRefMsg, getRefContent, getRefNickname,
   systemNoticeSide, peerRelationNotice,
+  hasBackfillPrevious, toBackfillOriginal,
   getGroupNotice,
 } from '@/lib/douyinMessage'
 import { getGoodsCard, clearGoodsCardCache } from '@/lib/goodsCard'
@@ -796,6 +813,19 @@ const props = defineProps({
 const emit = defineEmits(['jumped', 'staticLoaded', 'openConversation'])
 
 const messages = ref([])
+// 字段回填更新过的消息：默认显示回填前的原有消息，点按钮再切到回填后的版本。
+const showingBackfill = reactive({})
+const displayMessages = computed(() => messages.value.map(msg => {
+  if (!hasBackfillPrevious(msg) || showingBackfill[msg.msg_id]) return msg
+  return toBackfillOriginal(msg) || msg
+}))
+const showBackfillToggle = computed(() => !props.staticRange)
+function toggleBackfillView(msgId) {
+  showingBackfill[msgId] = !showingBackfill[msgId]
+}
+function resetBackfillViews() {
+  for (const key of Object.keys(showingBackfill)) delete showingBackfill[key]
+}
 const bubbleCatalog = ref({})
 const total = ref(0)
 const loading = ref(false)
@@ -835,7 +865,7 @@ const isStatic = computed(() => !!props.staticRange || !!props.embeddedMessages)
 // 要能滚动，「查看 JSON」也要留着。只有真正的截图导出才按静态排版渲染。
 const staticLayout = computed(() => !!props.staticRange)
 const showJsonToggle = computed(() => !props.staticRange)
-const duplicateSystemIds = computed(() => duplicateSystemMessageIds(messages.value))
+const duplicateSystemIds = computed(() => duplicateSystemMessageIds(displayMessages.value))
 const imgLoading = computed(() => (isStatic.value ? 'eager' : 'lazy'))
 
 // ── 列表进场动画 ──
@@ -1150,8 +1180,8 @@ function jsonToggleSide(msg) {
 // avatar + name and sit tighter. System messages always break a group.
 function isGroupStart(index) {
   if (index <= 0) return true
-  const cur = messages.value[index]
-  const prev = messages.value[index - 1]
+  const cur = displayMessages.value[index]
+  const prev = displayMessages.value[index - 1]
   if (!prev || _isSystem(cur) || _isSystem(prev)) return true
   if (prev.sender_uid !== cur.sender_uid) return true
   return exceedsGap(prev, cur)  // 隔了 5 分钟以上
@@ -1165,7 +1195,7 @@ function isGroupStart(index) {
 // **上一条真正画出来的**消息来比。
 function needsTimeDivider(index) {
   if (index <= 0) return false
-  const cur = messages.value[index]
+  const cur = displayMessages.value[index]
   if (!cur) return false
   const prev = previousDisplayed(index)
   if (!prev) return false
@@ -1176,7 +1206,7 @@ function needsTimeDivider(index) {
 // 隐藏判定必须和模板上的 v-if 保持同一套（duplicateSystemIds + _shouldShow）。
 function previousDisplayed(index) {
   for (let i = index - 1; i >= 0; i--) {
-    const msg = messages.value[i]
+    const msg = displayMessages.value[i]
     if (!msg) continue
     if (duplicateSystemIds.value.has(msg.msg_id)) continue
     if (!_shouldShow(msg)) continue
@@ -2139,6 +2169,7 @@ watch(() => props.conversation, (conv) => {
     // 声音还会接着放，所以先停掉再换内容。
     stopAllMedia()
     messages.value = []
+    resetBackfillViews()
     hasOlder.value = false
     hasNewer.value = false
     resetParseCaches()
@@ -2162,6 +2193,7 @@ watch(() => props.conversation, (conv) => {
 watch(() => props.embeddedMessages, (items) => {
   if (!items) return
   messages.value = items
+  resetBackfillViews()
   total.value = items.length
   hasOlder.value = false
   hasNewer.value = false
@@ -4063,6 +4095,43 @@ watch(() => props.jumpToMsgId, async (msgId) => {
 }
 .msg-item.msg-self > .msg-body > .msg-time {
   text-align: right;
+}
+/* 字段回填对照：常驻在更新过的消息下方，不依赖鼠标悬停。 */
+.msg-backfill-toggle {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  width: fit-content;
+  margin-top: 6px;
+  padding: 3px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-secondary));
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--card-border));
+  border-radius: 999px;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+.msg-item.msg-self > .msg-body > .msg-backfill-toggle {
+  align-self: flex-end;
+}
+.msg-backfill-toggle:hover,
+.msg-backfill-toggle:focus-visible {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.msg-backfill-toggle:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 2px;
+}
+.msg-backfill-toggle.active {
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-secondary));
+}
+.msg-backfill-toggle-system {
+  display: flex;
+  margin: 6px auto 0;
+  align-self: center;
 }
 /* 撤回 / 编辑 / 表情快捷回复：三种底色各不相同；不确定时并排显示、用 / 分隔。 */
 .msg-modify-tag {

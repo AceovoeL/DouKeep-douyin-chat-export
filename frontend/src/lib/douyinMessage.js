@@ -723,6 +723,80 @@ export function getModifyKinds(msg) {
   return isViewOnce(msg) ? ['view_once'] : []
 }
 
+// ── 字段回填前后对照 ────────────────────────────────────────────────────────
+
+function parseBackfillCapture(value) {
+  if (!value) return null
+  if (typeof value === 'object') return Array.isArray(value) ? null : value
+  if (typeof value !== 'string') return null
+  try {
+    const parsed = JSON.parse(value)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function normalizeBackfillMsgType(value, fallback) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && /^\d+$/.test(value)) return Number(value)
+  const mapped = { text: 1, emoji: 2, image: 3, share: 4, other: 0, video: 5 }[value]
+  return mapped === undefined ? fallback : mapped
+}
+
+// 这条消息有没有字段回填之前的快照。原始视图上会带内部标记，避免切换后按钮消失。
+export function hasBackfillPrevious(msg) {
+  if (!msg) return false
+  if (msg._backfillHasPrevious) return true
+  const current = parseBackfillCapture(msg.raw_data)
+  return !!(current && current.previous_capture != null)
+}
+
+// 构造字段回填前的展示数据：正文、载荷和操作标记取旧快照，身份/位置/本地媒体仍用当前消息。
+export function toBackfillOriginal(msg) {
+  if (!msg) return null
+  const current = parseBackfillCapture(msg.raw_data)
+  if (!current || current.previous_capture == null) return null
+  let previous = current.previous_capture
+  if (typeof previous === 'string') previous = parseBackfillCapture(previous)
+  if (!previous || typeof previous !== 'object' || Array.isArray(previous)) return null
+  const clean = { ...previous }
+  delete clean.previous_capture
+
+  const original = { ...msg }
+  if (Object.prototype.hasOwnProperty.call(clean, 'content')) original.content = clean.content ?? ''
+  if (Object.prototype.hasOwnProperty.call(clean, 'msg_type')) {
+    original.msg_type = normalizeBackfillMsgType(clean.msg_type, msg.msg_type)
+  }
+  if (Object.prototype.hasOwnProperty.call(clean, 'image_src')) {
+    original.media_url = clean.image_src ?? null
+  } else if (Object.prototype.hasOwnProperty.call(clean, 'media_url')) {
+    original.media_url = clean.media_url ?? null
+  } else {
+    original.media_url = null
+  }
+  if (Object.prototype.hasOwnProperty.call(clean, 'ref_msg')) original.ref_msg = clean.ref_msg ?? null
+  else original.ref_msg = null
+  if (Object.prototype.hasOwnProperty.call(clean, 'content_json')) original.content_json = clean.content_json
+  else delete original.content_json
+  if (Object.prototype.hasOwnProperty.call(clean, 'type_code')) original.type_code = clean.type_code
+  else delete original.type_code
+  if (Object.prototype.hasOwnProperty.call(clean, 'awe_type')) original.awe_type = clean.awe_type
+  else delete original.awe_type
+  if (Object.prototype.hasOwnProperty.call(clean, 'is_recalled')) original.is_recalled = clean.is_recalled
+  else delete original.is_recalled
+  original.raw_data = JSON.stringify(clean)
+  original.msg_id = msg.msg_id
+  original.sender_uid = msg.sender_uid
+  original.sender_name = msg.sender_name
+  original.timestamp = msg.timestamp
+  original.seq = msg.seq
+  original.media_local_path = msg.media_local_path
+  original.bubble_id = msg.bubble_id
+  original._backfillHasPrevious = true
+  return original
+}
+
 // 表情快捷回复的明细：[{ emoji: "[爱心]", uid: "100000000036", time: 1771820351 }]
 export function getModifyReactions(msg) {
   const found = modifyInfo(msg)
