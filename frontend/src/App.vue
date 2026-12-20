@@ -1,10 +1,11 @@
 <script setup>
-import { computed, ref, onMounted, onUnmounted, nextTick } from 'vue'
+import { computed, ref, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import ConversationList from './components/ConversationList.vue'
 import MessageList from './components/MessageList.vue'
 import SearchBar from './components/SearchBar.vue'
 import ScreenshotView from './components/ScreenshotView.vue'
 import InsightsModal from './components/InsightsModal.vue'
+import UpdateRestartModal from './components/UpdateRestartModal.vue'
 import {
   applyAppearance,
   cachedAppearance,
@@ -98,6 +99,20 @@ const authenticated = ref(false)
 const loginPassword = ref('')
 const loginError = ref('')
 const authToken = ref(localStorage.getItem('authToken') || '')
+const updateReadyData = ref(null)
+
+async function checkUpdateReady() {
+  if (isScreenshotMode) return
+  try {
+    const res = await fetch('/api/update/pending', { cache: 'no-store' })
+    if (!res.ok) return
+    const data = await res.json()
+    if (data && data.update_ready) updateReadyData.value = data
+  } catch {}
+}
+
+// 打开查看器（登录完成后）检查是否有已下载好的新版本等待重启
+watch(authenticated, (ok) => { if (ok) checkUpdateReady() }, { immediate: true })
 if (isScreenshotMode) {
   const qsToken = new URLSearchParams(location.search).get('token')
   if (qsToken) authToken.value = qsToken
@@ -376,6 +391,11 @@ async function openConversation(conv) {
         :sparkIcon="activeConversation?.spark_icon || ''"
         :sparkNote="activeConversation?.spark_note || ''"
         @close="insightsOpen = false"
+      />
+      <UpdateRestartModal
+        v-if="updateReadyData"
+        :data="updateReadyData"
+        @later="updateReadyData = null"
       />
     </div>
   </div>

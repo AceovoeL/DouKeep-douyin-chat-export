@@ -652,13 +652,15 @@ def get_user(uid: str):
 # Control panel
 from backend.control_panel import (
     control_router,
+    public_update_router,
     restore_public_access_on_startup,
     restore_schedule_on_startup,
-    restore_update_schedule_on_startup,
+    start_update_check_on_startup,
     restore_update_done_notice_on_startup,
     warm_github_login,
 )
 app.include_router(control_router)
+app.include_router(public_update_router)
 
 # 局域网访问：解锁页 /access 与配套接口（拦截逻辑见上面的 lan_access_middleware）
 app.include_router(access_gate_router)
@@ -703,7 +705,7 @@ async def startup():
     # （它只是开个线程，不挡服务起来；问不到也不影响，面板那边只从缓存里取，不等网络）。
     warm_github_login()
     await restore_schedule_on_startup()
-    await restore_update_schedule_on_startup()
+    start_update_check_on_startup()
     # 若是刚更新完自动重启起来的，把「更新完成」弹给用户看一次
     await restore_update_done_notice_on_startup()
     # 公网访问开着就把它拉回来（机器重启 / 面板重启服务之后，公网入口不该消失）

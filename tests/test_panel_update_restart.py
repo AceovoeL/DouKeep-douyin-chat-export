@@ -225,7 +225,8 @@ def test_finish_update_without_restart_keeps_the_manual_message(monkeypatch):
     asyncio.run(cp._finish_update_after_success("1.2.6", None))
 
     assert cp._update_state["status"] == "completed"
-    assert cp._update_state["message"] == "已更新到 1.2.6，重启服务后生效"
+    assert cp._update_state["restart_required"] is True
+    assert cp._update_state["message"] == "新版本 1.2.6 已下载并替换代码，重启服务后生效"
 
 
 def test_finish_update_reports_when_the_helper_cannot_start(monkeypatch):
@@ -236,7 +237,8 @@ def test_finish_update_reports_when_the_helper_cannot_start(monkeypatch):
     asyncio.run(cp._finish_update_after_success("1.2.6", {"host": "127.0.0.1", "port": 8000}))
 
     assert cp._update_state["status"] == "completed"
-    assert "请手动重启" in cp._update_state["message"]
+    assert cp._update_state["restart_required"] is True
+    assert "重试重启" in cp._update_state["message"]
 
 
 def test_exit_for_restart_sends_sigint_then_forces_exit(monkeypatch):

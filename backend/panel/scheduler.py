@@ -4,11 +4,6 @@ Pure functions (no shared state) — extracted from control_panel.py so they can
 be unit-tested in isolation. The panel's cron avoids a croniter dependency and
 supports the common subset: '*', '*/n', 'a-b', 'a-b/n', 'a,b,c'.
 
-中间一段（normalize_update_schedule / next_simple_rule_run / simple_rule_text）是
-「定时检查更新」用的时间表：它和「定时采集」共用同一套**勾选式时间表**（见下半部分），
-也就是「每天 / 每周几 / 每月哪几天」+ 好多个时间点，同一天可以检查好几次。两边只在
-「保存成什么」上不同：采集拼成 cron 存起来，检查更新直接把这份时间表存进配置。
-
 下半部分（`simple_rule_*` / `cron_to_simple_rule`）是面板「定时采集」用的
 **勾选式时间表**：用户在页面上勾「每天 / 每周 / 每月」+ 星期几或日期 + 几个
 时间点，后端把它拼成 cron 存起来；读回来的时候再反解成勾选状态。换算全在这里
@@ -20,10 +15,6 @@ from datetime import datetime, timedelta
 #: 「每周几」用的编号：0=周一 … 6=周日，就是 Python 的 datetime.weekday()。
 #: （cron 是 0=周日的另一套编号，别把两者混着用。）
 WEEKDAY_COUNT = 7
-
-#: 默认的检查时间点（每天 09:00 和 20:00），配置缺失或写坏时用它兜底。
-DEFAULT_UPDATE_TIMES = ("09:00", "20:00")
-
 
 def parse_cron(expr: str) -> list | None:
     """Parse a 5-field cron expression. Returns list of 5 sets or None."""
@@ -149,7 +140,7 @@ def _day_matches(cursor: datetime, days: set, dow: set) -> bool:
     return day_hit and dow_hit
 
 
-# ── 定时检查更新：和「定时采集」同一套勾选式时间表 ────────────────────────
+# ── 时间解析 ──────────────────────────────────────────────────────────────
 
 def parse_clock(text) -> tuple[int, int] | None:
     """解析 ``"HH:MM"``（``"9:05"`` 这种缺前导零的也收）。不合法返回 None。"""
@@ -163,103 +154,6 @@ def parse_clock(text) -> tuple[int, int] | None:
     if not (0 <= hour <= 23 and 0 <= minute <= 59):
         return None
     return hour, minute
-
-
-def default_update_schedule() -> dict:
-    """一份全新的默认时间表：关闭、每天 09:00 和 20:00、不自动更新。"""
-    return {
-        "enabled": False,
-        "rule": {"mode": "daily", "weekdays": [], "monthdays": [],
-                 "times": list(DEFAULT_UPDATE_TIMES)},
-        "auto_update": False,
-    }
-
-
-def legacy_update_rule(raw) -> dict | None:
-    """老版本配置（``{mode, time, weekday}``，只能设一个时间点）→ 勾选式时间表。
-
-    老字段表达的是「每天 09:00」或「每周三 21:30」，正好是新时间表的一个特例。
-    读不出任何有用信息时返回 None（调用方走默认值）。
-    """
-    if not isinstance(raw, dict):
-        return None
-    mode = str(raw.get("mode") or "").strip().lower()
-    clock = parse_clock(raw.get("time"))
-    if clock is None:
-        # 只有 weekday 没有 time 这种残缺配置：认不出老格式，交给默认值
-        return None
-    time_text = f"{clock[0]:02d}:{clock[1]:02d}"
-    if mode == "weekly":
-        try:
-            weekday = int(raw.get("weekday"))
-        except (TypeError, ValueError):
-            return None
-        if not 0 <= weekday < WEEKDAY_COUNT:
-            return None
-        return {"mode": "weekly", "weekdays": [weekday], "monthdays": [],
-                "times": [time_text]}
-    return {"mode": "daily", "weekdays": [], "monthdays": [], "times": [time_text]}
-
-
-def normalize_update_schedule(raw) -> dict:
-    """把配置（或请求）里的时间表收拾成固定形状。
-
-    拿到坏值时退回默认，不抛异常：panel_config.json 是用户可以手改的文件，写坏了
-    不该让服务起不来。真正要拦用户输入错的地方是接口那层（它会先校验再调用这里）。
-    老版本那种 ``{mode, time, weekday}`` 会在这里被翻译成新的勾选式时间表，升级后
-    原来设的「每天 09:00」照旧生效。
-    """
-    schedule = default_update_schedule()
-    if not isinstance(raw, dict):
-        return schedule
-    schedule["enabled"] = bool(raw.get("enabled"))
-    schedule["auto_update"] = bool(raw.get("auto_update"))
-    # 规则一律过一遍 normalize_simple_rule：老配置是 {mode, time, weekday}，新配置是
-    # {mode, weekdays, monthdays, times}，认不出来的就照默认那份来（不抛异常）。
-    rule = normalize_simple_rule(raw.get("rule"))
-    if rule is None:
-        rule = legacy_update_rule(raw)
-    if rule is not None:
-        schedule["rule"] = rule
-    return schedule
-
-
-def next_simple_rule_run(rule, now: float | None = None) -> float | None:
-    """这份勾选式时间表的下一次执行时刻（epoch 秒）；算不出来时返回 None。
-
-    就是「拼成 cron 再用既有的 cron 计算」：同一天有多个时间点时，cron 的
-    「分 时」两段本来就支持写成列表，所以一次就挑出最近的那个时刻，不用自己
-    逐个时间点算再比大小。返回的秒数按本机时区解释（和面板显示的时间一致）。
-    """
-    if normalize_simple_rule(rule) is None:
-        return None
-    parsed = parse_cron(simple_rule_to_cron(rule) or "")
-    if parsed is None:
-        return None
-    return next_cron_run(parsed, now=now)
-
-
-def simple_rule_text(rule) -> str:
-    """把勾选式时间表说成一句人话：「每天 09:00、20:00」「每周一、周四 21:30」。
-
-    给日志、通知和面板提示行用。规则不合法时给空串（调用方自己决定显示什么）。
-    """
-    schedule = normalize_simple_rule(rule)
-    if schedule is None:
-        return ""
-    times = "、".join(schedule["times"])
-    if schedule["mode"] == "weekly":
-        days = "、".join(f"周{_WEEKDAY_TEXT[d]}" for d in schedule["weekdays"])
-        return f"每{days} {times}"
-    if schedule["mode"] == "monthly":
-        days = "、".join(f"{d}日" for d in schedule["monthdays"])
-        return f"每月{days} {times}"
-    return f"每天 {times}"
-
-
-#: simple_rule_text 里「周几」用的字（0=周一）。
-_WEEKDAY_TEXT = ("一", "二", "三", "四", "五", "六", "日")
-
 
 # ── 定时采集：勾选式时间表 ⇄ cron 表达式 ──────────────────────────────────
 #

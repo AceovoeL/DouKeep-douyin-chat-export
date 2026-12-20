@@ -37,14 +37,10 @@ from backend.panel import access_gate as _gate
 from backend.panel.scheduler import (
     parse_cron as _parse_cron,
     next_cron_run as _next_cron_run,
-    next_simple_rule_run as _next_update_run,
-    normalize_update_schedule as _normalize_update_schedule,
     simple_rule_problem as _simple_rule_problem,
-    simple_rule_text as _simple_rule_text,
     simple_rule_to_cron as _simple_rule_to_cron,
     cron_to_simple_rule as _cron_to_simple_rule,
 )
-from backend.panel.scheduler import DEFAULT_UPDATE_TIMES as _UPDATE_DEFAULT_TIMES
 
 control_router = APIRouter(prefix="/panel")
 
@@ -221,7 +217,7 @@ _forward_media_state = {
 
 # ── Self-update state（「关于」页的更新按钮） ──
 _update_state = {
-    "status": "idle",          # idle | running | completed | failed
+    "status": "idle",          # idle | running | completed | failed | restarting
     "message": "",
     "process": None,
     "started_at": None,
@@ -230,38 +226,21 @@ _update_state = {
     "to_version": None,
     "requested_at": None,      # 点下「立即更新」的时间
     "auto_restart": True,      # 这次更新完成后要不要自动重启服务
-    "auto_started": False,     # 这次更新是不是定时自动开始的（不是用户点的）
+    "auto_started": False,     # 这次更新是不是自动开始的（不是用户点的）
+    "restart_required": False, # 代码已替换，等待用户确认重启服务
+    "versions": [],            # 这次更新包含的版本说明
 }
 
-# ── 定时自动检查更新（「关于」页的设置） ──
-#
-# 和上面的「定时采集」是两回事：那边按 cron 采集消息，这边只是到点去远端比对
-# 一下版本，不下载任何东西。设置存在 panel_config.json 的 update_schedule 里。
-# 时间表用的是和「定时采集」同一套勾选式规则（rule：每天/每周几/每月几号 + 若干
-# 时间点），所以同一天可以检查好几次；面板两边的勾选框长得一样，算法也同一份
-# （backend/panel/scheduler.py）。
-# auto_update 是「发现新版本就自己装」的开关：默认关（只检查、只通知），打开后
-# 也要先过几道安全阀才会真的动手，见 _auto_update_blocker。
-_update_schedule_state = {
-    "enabled": False,
-    # 勾选式时间表：{"mode": "daily"|"weekly"|"monthly", "weekdays": [...],
-    #               "monthdays": [...], "times": ["09:00", "20:00"]}
-    "rule": {"mode": "daily", "weekdays": [], "monthdays": [],
-             "times": list(_UPDATE_DEFAULT_TIMES)},
-    "auto_update": False,      # 发现新版本时自动下载安装（默认关）
+# ── 自动检查更新：固定每小时一次，不提供用户开关 ──
+# 服务启动时立刻检查一次，之后每隔 UPDATE_CHECK_INTERVAL 秒检查一次。
+UPDATE_CHECK_INTERVAL = 60 * 60
+_update_auto_check_state = {
     "task": None,              # 后台等待中的 asyncio 任务
     "next_run": None,
     "last_run": None,          # 上次自动检查的时间
     "last_result": None,       # 上次自动检查的结果（面板直接显示它）
     "running": False,
 }
-
-#: 定时设置里跟「时间表」有关、需要存进配置文件的字段（其余是运行期状态）
-_UPDATE_SCHEDULE_FIELDS = ("enabled", "rule", "auto_update")
-
-#: 跑完一次检查后先等一会儿再算下一次：时钟精度、系统时间被调回去时，同一个时间点
-#: 不至于被连着触发两次。
-_UPDATE_SCHEDULE_SETTLE_SECONDS = 1.0
 
 LOG_PATH = paths.SCRAPE_LOG
 VOICE_LOG_PATH = paths.VOICE_TRANSCRIPTION_LOG
@@ -3344,32 +3323,21 @@ async def update_check_log(check_id: str = ""):
     return {"pending": False, "lines": list(_check_log)}
 
 
-# ── 定时自动检查更新 ──────────────────────────────────────────────────────
+# ── 自动检查更新与发现新版本后的处理 ──────────────────────────────────────
 #
-# 到点后只做一件事：跑一次和「检查更新」按钮完全相同的检测（_collect_update），把
-# 结果记在状态里给面板显示；发现有新版本、且用户配了 Server酱 时顺手推一条通知。
-# 真正的升级仍然要用户自己在面板上点「立即更新」—— 自动换代码风险太大，不做。
+# 服务启动时立刻检查一次，之后固定每小时检查一次，不提供用户开关。
+# 发现新版本后直接下载代码包并替换代码，但不自动重启；用户在管理面板或
+# 聊天查看器里确认后，再触发重启服务。
 
-def _update_schedule_payload() -> dict:
-    """定时检查更新的当前状态（面板的表单与提示行都读它）。"""
-    schedule = _normalize_update_schedule(_update_schedule_state)
+def _update_auto_check_payload() -> dict:
+    """自动检查更新的当前状态（只读，面板「关于」页用）。"""
     return {
-        "schedule": {field: _update_schedule_state[field] for field in _UPDATE_SCHEDULE_FIELDS},
-        # 面板的勾选框要按「收拾干净之后」的规则来画，别把它自己填的值再读回来
-        "rule": schedule["rule"],
-        "text": _simple_rule_text(schedule["rule"]),
-        "next_run": _update_schedule_state.get("next_run"),
-        "last_run": _update_schedule_state.get("last_run"),
-        "last_result": _update_schedule_state.get("last_result"),
-        "running": bool(_update_schedule_state.get("running")),
+        "interval": UPDATE_CHECK_INTERVAL,
+        "next_run": _update_auto_check_state.get("next_run"),
+        "last_run": _update_auto_check_state.get("last_run"),
+        "last_result": _update_auto_check_state.get("last_result"),
+        "running": bool(_update_auto_check_state.get("running")),
     }
-
-
-def _update_schedule_text(schedule: dict | None = None) -> str:
-    """把时间表说成一句人话：「每天 09:00、20:00」「每周一、周四 21:30」（给日志用）。"""
-    if schedule is None:
-        schedule = _update_schedule_state
-    return _simple_rule_text(_normalize_update_schedule(schedule)["rule"])
 
 
 def _release_summary(body: str, limit: int = 3) -> str:
@@ -3398,27 +3366,27 @@ def _update_versions_text(result: dict) -> str:
     return "\n".join(lines)
 
 
-async def _notify_update_available(result: dict) -> None:
-    """有新版本时推一条通知；没配 SendKey 时 notify 自己会静默返回。"""
-    remote = str(result.get("remote_version") or "")
+async def _notify_update_download_started(result: dict, started: dict) -> None:
+    """开始下载新版本时推一条通知；没配 SendKey 时 notify 会静默返回。"""
+    remote = str(started.get("to_version") or result.get("remote_version") or "")
     lines = [
-        f"**当前版本**：v{result.get('current_version') or _version.VERSION}",
-        f"**远端版本**：v{remote}",
+        f"**当前版本**：v{started.get('from_version') or _version.VERSION}",
+        f"**目标版本**：v{remote}",
     ]
     versions = _update_versions_text(result)
     if versions:
         lines += ["", versions]
-    lines += ["", "在控制面板「关于」页点「立即更新」即可升级。"]
-    await _notify_new_version(f"抖音聊天导出 · 发现新版本 v{remote}", "\n".join(lines))
+    lines += ["", "新版本下载完成后不会自动重启；打开管理面板或聊天查看器确认后即可重启服务。"]
+    await _notify_new_version(f"抖音聊天导出 · 开始自动更新到 v{remote}", "\n".join(lines))
 
 
 async def _run_update_check_once() -> dict:
-    """跑一次自动检查：结果记进状态，有新版就发通知（开着自动更新时再自己装）。
+    """检查一次更新；有新版本就下载并替换代码（不自动重启）。
 
-    出错也不抛出去（网络不通、Token 失效都只是「这次没查到」）：循环死在一次网络
-    抖动上，用户就再也不知道定时检查去哪了。
+    出错也不抛出去（网络不通、Token 失效都只是「这次没查到」）：循环不能死在
+    一次网络抖动上，否则之后就再也不会自动检查了。
     """
-    _update_schedule_state["running"] = True
+    _update_auto_check_state["running"] = True
     try:
         try:
             result = await _collect_update(refresh=True)
@@ -3426,12 +3394,12 @@ async def _run_update_check_once() -> dict:
             code = _update_error_code(exc)
             result = {"ok": False, "error_code": code, "error": _update_error_message(code)}
     finally:
-        _update_schedule_state["running"] = False
-    _update_schedule_state["last_run"] = time.time()
+        _update_auto_check_state["running"] = False
+    _update_auto_check_state["last_run"] = time.time()
     auto: dict | None = None
     if result.get("ok") and result.get("update_available"):
         auto = await _handle_new_version(result)
-    _update_schedule_state["last_result"] = {
+    _update_auto_check_state["last_result"] = {
         "ok": bool(result.get("ok")),
         "update_available": bool(result.get("update_available")),
         "current_version": result.get("current_version") or _version.VERSION,
@@ -3442,20 +3410,10 @@ async def _run_update_check_once() -> dict:
     return result
 
 
-# ── 自动更新：发现新版本就自己装（默认关，开着也要先过安全阀） ──────────────
+# ── 自动更新：发现新版本就直接下载并覆盖代码（不自动重启） ────────────────
 #
-# 「只检查」永远是安全的，「改代码 + 装依赖 + 重启服务」不是。所以这条路上不放行
-# 任何需要人来拍板的情况：有任务在跑、本地有没提交的改动、连 git 记录都读不到时，
-# 一律只发一条通知、什么都不动，等下次检查或用户自己点「立即更新」。
-
-#: 自动更新不该打断的任务：重启会把它们正在做的事掐断，所以要等它们跑完。
-_AUTO_UPDATE_BUSY_JOBS = (
-    (JOB_SCRAPE, "采集"),
-    (JOB_VOICE, "语音转写补充"),
-    (JOB_MEDIA_IMAGES, "下载历史图片"),
-    (JOB_MEDIA_VIDEOS, "下载历史视频"),
-    (JOB_REFRESH, "刷新会话列表"),
-)
+# 下载代码包、装依赖、构建前端由 tools/update.py 完成，完成后不改状态为「自动重启」，
+# 而是等待用户在管理面板或聊天查看器里确认后再重启服务。
 
 #: 自动更新出问题时的提示里统一带上这几份日志在哪儿（用户照着一看就知道卡在哪一步）。
 _UPDATE_LOG_HINT = (
@@ -3464,92 +3422,15 @@ _UPDATE_LOG_HINT = (
 )
 
 
-def _busy_job_labels() -> list[str]:
-    """正在跑、不该被打断的任务名（自动更新遇到它们就跳过这次）。"""
-    labels = [name for job, name in _AUTO_UPDATE_BUSY_JOBS if _job_is_running(job)]
-    if _export_state.get("status") == "running":
-        labels.append("导出")
-    return labels
-
-
-async def _auto_update_gate() -> dict:
-    """自动更新前的闸门检查。
-
-    返回 ``{"blocked": (原因代码, 补充说明) | None}``：``blocked`` 不为 None 表示这次不该
-    自动装（只发通知）。
-
-    更新只有「下载代码包覆盖」这一条路，覆盖前会把被替换的旧文件备份到
-    ``config/update-backups/``，所以这里只拦「现在不该动」的情况：已经有更新在跑、
-    有别的任务在跑、或者远端不是本项目的更新源。
-    """
-    if _update_state.get("status") in ("running", "restarting"):
-        return {"blocked": ("updating", "")}
-    busy = _busy_job_labels()
-    if busy:
-        return {"blocked": ("busy", "、".join(busy))}
-    if not _version.is_fork_repository(await asyncio.to_thread(_remote_repository)):
-        return {"blocked": ("foreign", "")}
-    return {"blocked": None}
-
-
-def _auto_update_skip_text(code: str, detail: str = "") -> str:
-    """「这次没自动更新，因为…」说成一句人话（面板提示与微信通知共用）。"""
-    if code == "updating":
-        return "已经有一次更新在进行中，这次不重复启动。"
-    if code == "busy":
-        return f"有任务正在跑（{detail or '未知任务'}），等它跑完再说，这次跳过。"
-    if code == "foreign":
-        return "当前仓库地址不是本项目的更新源，没有自动更新。"
-    return "这次没有自动更新。"
-
-
-async def _notify_auto_update_skipped(result: dict, code: str, detail: str) -> None:
-    """跳过自动更新时推一条通知，说清楚「发现了新版本」和「这次为什么没装」。"""
-    remote = str(result.get("remote_version") or "")
-    await _notify_new_version(
-        f"抖音聊天导出 · 发现新版本 v{remote}（这次没自动更新）",
-        "\n".join([
-            f"**当前版本**：v{result.get('current_version') or _version.VERSION}",
-            f"**远端版本**：v{remote}",
-            "",
-            f"**这次没自动更新**：{_auto_update_skip_text(code, detail)}",
-            "",
-            "想现在就升级：在控制面板「关于」页点「立即更新」。",
-        ]),
-    )
-
-
 async def _handle_new_version(result: dict) -> dict | None:
-    """定时检查发现新版本之后做什么：开着自动更新就试着装，否则只发通知。
-
-    返回「这次自动更新做了什么」（面板显示成一行字）；开关关着时返回 None。
-    """
-    if not _update_schedule_state.get("auto_update"):
-        await _notify_update_available(result)
-        return None
-    gate = await _auto_update_gate()
-    if gate["blocked"] is not None:
-        code, detail = gate["blocked"]
-        _check_log_add("自动更新跳过：" + _auto_update_skip_text(code, detail))
-        await _notify_auto_update_skipped(result, code, detail)
-        return {"action": "skipped", "code": code, "detail": detail}
-    started = _start_update_task(result, want_restart=True, notify=True)
+    """自动检查发现新版本：直接下载并替换代码，不自动重启服务。"""
+    if (_update_state.get("status") in ("running", "restarting")
+            or _update_state.get("restart_required")):
+        _check_log_add("已有更新正在进行或等待重启，这次跳过")
+        return {"action": "skipped", "code": "updating", "detail": ""}
+    started = _start_update_task(result, want_restart=False, notify=True)
     _check_log_add(f"自动更新已开始：v{started['from_version']} → v{started['to_version']}")
-    lines = [
-        f"**当前版本**：v{started['from_version']}",
-        f"**目标版本**：v{started['to_version']}",
-        "",
-        "正在后台下载代码包、装依赖、构建前端，"
-        + ("完成后会自动重启服务。" if started["auto_restart"] else "完成后需要手动重启服务。"),
-        "过程中的日志：config/logs/update.log；出问题时面板也会弹提示。",
-        "",
-        "代码文件会被换成新版本（聊天记录、设置、登录态不受影响）；"
-        "被替换的旧文件备份在 config/update-backups/，确认没问题后可以删掉。",
-    ]
-    await _notify_new_version(
-        f"抖音聊天导出 · 开始自动更新到 v{started['to_version']}",
-        "\n".join(lines),
-    )
+    await _notify_update_download_started(result, started)
     return {"action": "started"}
 
 
@@ -3569,97 +3450,108 @@ async def _report_auto_update_problem(message: str, detail: str = "") -> None:
     )
 
 
-async def _update_schedule_loop() -> None:
-    """后台循环：睡到下一次该检查的时刻 → 检查一次 → 再算下一次。
-
-    「下一次」按整份时间表算，所以同一天里的第二个、第三个时间点都会照常轮到
-    （一次检查只占几秒，不会把后面的时间点顶掉）。
-    """
+async def _update_check_loop() -> None:
+    """自动检查更新：服务启动后立刻查一次，之后每隔一小时查一次。"""
     try:
         while True:
-            next_run = _next_update_run(_update_schedule_state["rule"])
-            _update_schedule_state["next_run"] = next_run
-            if next_run is None:              # 设置被关掉了
-                return
-            await asyncio.sleep(max(0.0, next_run - time.time()))
+            _update_auto_check_state["next_run"] = time.time()
             await _run_update_check_once()
-            # 刚检查完的这个时间点不再触发（时钟精度、系统时间被调回去等情况）
-            await asyncio.sleep(_UPDATE_SCHEDULE_SETTLE_SECONDS)
+            _update_auto_check_state["next_run"] = time.time() + UPDATE_CHECK_INTERVAL
+            await asyncio.sleep(UPDATE_CHECK_INTERVAL)
     except asyncio.CancelledError:
         pass
 
 
-def _schedule_update_task() -> None:
-    """按当前设置（重新）安排后台任务；设置关闭时只是取消掉旧任务。"""
-    task = _update_schedule_state.get("task")
+def start_update_check_on_startup() -> None:
+    """启动自动检查更新的后台任务（启动时先检查一次，之后每小时一次）。"""
+    task = _update_auto_check_state.get("task")
     if task is not None and not task.done():
         task.cancel()
-    _update_schedule_state["task"] = None
-    _update_schedule_state["next_run"] = _next_update_run(_update_schedule_state["rule"])
-    if not _update_schedule_state["enabled"]:
-        _update_schedule_state["next_run"] = None
-        return
-    _update_schedule_state["task"] = asyncio.create_task(_update_schedule_loop())
-
-
-async def restore_update_schedule_on_startup() -> None:
-    """从 panel_config.json 恢复「定时检查更新」（服务重启后接着生效）。"""
-    schedule = _normalize_update_schedule(_load_config().get("update_schedule"))
-    _update_schedule_state["enabled"] = schedule["enabled"]
-    _update_schedule_state["rule"] = schedule["rule"]
-    _update_schedule_state["auto_update"] = schedule["auto_update"]
-    _schedule_update_task()
-    if not _update_schedule_state["enabled"]:
-        return
-    next_run = _update_schedule_state.get("next_run")
-    when = datetime.fromtimestamp(next_run).strftime("%Y-%m-%d %H:%M:%S") if next_run else "?"
+    _update_auto_check_state["task"] = asyncio.create_task(_update_check_loop())
+    _update_auto_check_state["next_run"] = time.time()
     print(
-        log_text(f"[scheduler] 已恢复定时检查更新: {_update_schedule_text()}, 下次检查: {when}"),
+        log_text("[i] 自动检查更新已启动：启动时检查一次，之后每小时检查一次"),
         flush=True,
     )
 
 
-class UpdateScheduleRequest(BaseModel):
-    enabled: bool = False
-    #: 勾选式时间表（和「定时采集」同一套）：每天 / 每周几 / 每月哪几天 + 若干时间点。
-    rule: dict | None = None
-    auto_update: bool = False  # 发现新版本时自动下载安装（默认关）
-
-
-@control_router.get("/api/update/schedule")
-async def get_update_schedule():
-    """定时检查更新的设置与最近一次结果（面板打开「关于」页时读一次）。"""
-    return _update_schedule_payload()
-
-
-@control_router.post("/api/update/schedule")
-async def set_update_schedule(req: UpdateScheduleRequest):
-    """保存定时检查更新的设置，并立刻按新设置重排后台任务。
-
-    时间表的形状由面板决定（勾选框 → 规则），这里只做校验：说不清哪里不对的规则
-    直接退回 400，免得把一个「永远不触发」的设置存进配置文件。
-    """
-    problem = _simple_rule_problem(req.rule)
-    if problem:
-        return JSONResponse({"error": problem}, status_code=400)
-    rule = _normalize_update_schedule({"rule": req.rule})["rule"]
-
-    schedule = {
-        "enabled": bool(req.enabled),
-        "rule": rule,
-        "auto_update": bool(req.auto_update),
+def _pending_update_payload() -> dict:
+    """给管理面板和聊天查看器用的「新版本已下载，等待重启」提示数据。"""
+    ready = bool(_update_state.get("restart_required")) and _update_state.get("status") == "completed"
+    return {
+        "ok": True,
+        "update_ready": ready,
+        "from_version": _update_state.get("from_version") or _version.VERSION,
+        "to_version": _update_state.get("to_version") or "",
+        "versions": list(_update_state.get("versions") or []) if ready else [],
+        "status": _update_state.get("status") or "idle",
+        "message": _update_state.get("message") or "",
     }
-    cfg = _load_config()
-    cfg["update_schedule"] = schedule
-    _save_config(cfg)
 
-    _update_schedule_state["enabled"] = schedule["enabled"]
-    _update_schedule_state["rule"] = rule
-    _update_schedule_state["auto_update"] = schedule["auto_update"]
-    _schedule_update_task()
-    payload = _update_schedule_payload()
-    payload["status"] = "enabled" if schedule["enabled"] else "disabled"
-    return payload
+
+async def _restart_update_after_download() -> JSONResponse | dict:
+    """用户确认后重启服务（只在有新版本等待重启时放行）。"""
+    if _update_state.get("status") == "restarting":
+        return {"ok": True, "restarting": True, "already": True}
+    if not _update_state.get("restart_required") or _update_state.get("status") != "completed":
+        return JSONResponse(
+            {"ok": False, "code": "no_update", "error": "当前没有等待重启的更新"},
+            status_code=409,
+        )
+    address = _server_cli_address()
+    if address is None:
+        return JSONResponse(
+            {"ok": False, "code": "dev_mode", "error": "开发模式下由前端自动重载，请手动刷新页面"},
+            status_code=409,
+        )
+    ok, detail = await asyncio.to_thread(_new_code_imports_ok)
+    if not ok:
+        _update_state["status"] = "failed"
+        _update_state["restart_required"] = False
+        _update_state["message"] = f"新代码没有通过启动自检，暂不重启：{detail}"
+        return JSONResponse(
+            {"ok": False, "code": "import_failed", "error": detail},
+            status_code=409,
+        )
+    if not await asyncio.to_thread(_spawn_restart_helper, address[0], address[1]):
+        _update_state["message"] = "重启助手没能启动，请稍后再试"
+        return JSONResponse(
+            {"ok": False, "code": "restart_failed", "error": "重启助手没能启动"},
+            status_code=500,
+        )
+    to_version = _update_state.get("to_version") or _version.VERSION
+    await asyncio.to_thread(_write_update_done_record, _update_done_payload(to_version))
+    _update_state.update({
+        "status": "restarting",
+        "message": f"已更新到 {to_version}，正在重启服务",
+        "restart_required": False,
+        "restart_started_at": time.time(),
+    })
+    asyncio.create_task(_exit_for_restart())
+    return {"ok": True, "restarting": True, "to_version": to_version}
+
+
+@control_router.get("/api/update/pending")
+async def get_update_pending():
+    return _pending_update_payload()
+
+
+@control_router.post("/api/update/restart")
+async def restart_update_service():
+    return await _restart_update_after_download()
+
+
+public_update_router = APIRouter()
+
+
+@public_update_router.get("/api/update/pending")
+async def public_update_pending():
+    return _pending_update_payload()
+
+
+@public_update_router.post("/api/update/restart")
+async def public_update_restart():
+    return await _restart_update_after_download()
 
 
 # ── 更新完成后自动重启服务 ─────────────────────────────────────────────────
@@ -3925,17 +3817,26 @@ async def _finish_update_after_success(to_version: str, restart: dict | None,
     """
     if not restart:
         _update_state["status"] = "completed"
-        _update_state["message"] = f"已更新到 {to_version}，重启服务后生效"
+        _update_state["restart_required"] = True
+        _update_state["message"] = f"新版本 {to_version} 已下载并替换代码，重启服务后生效"
         if notify:
-            await _report_auto_update_problem(
-                f"已更新到 {to_version}，但没能自动重启（现在跑的仍是旧版本）",
-                "请重新运行 start.ps1 / start.sh 让新版本生效。",
+            await _notify_new_version(
+                f"抖音聊天导出 · 新版本 v{to_version} 已就绪",
+                "\n".join([
+                    f"**当前版本**：v{_update_state.get('from_version') or _version.VERSION}",
+                    f"**新版本**：v{to_version}",
+                    "",
+                    "新版本已经下载并替换了代码，服务仍在运行旧版本。",
+                    "打开管理面板或聊天查看器，在弹窗中确认后即可重启服务；聊天记录、设置等数据不受影响。",
+                    "更新日志：config/logs/update.log。",
+                ]),
             )
         return
     _update_state["message"] = f"代码已更新到 {to_version}，正在确认新代码能不能启动…"
     ok, detail = await asyncio.to_thread(_new_code_imports_ok)
     if not ok:
         _update_state["status"] = "failed"
+        _update_state["restart_required"] = False
         _update_state["message"] = (
             f"已更新到 {to_version}，但新代码没通过启动自检，"
             f"为避免服务起不来暂不重启（现在跑的还是旧版本）：{detail}"
@@ -3948,7 +3849,8 @@ async def _finish_update_after_success(to_version: str, restart: dict | None,
     if not await asyncio.to_thread(_spawn_restart_helper, restart["host"], restart["port"]):
         _remove_update_done_record()          # 没重启起来就别留提示，免得下次重启误会
         _update_state["status"] = "completed"
-        _update_state["message"] = f"已更新到 {to_version}，但自动重启没能开始，请手动重启服务"
+        _update_state["restart_required"] = True
+        _update_state["message"] = f"已更新到 {to_version}，但自动重启没能开始，请稍后重试重启"
         if notify:
             await _report_auto_update_problem(
                 f"已更新到 {to_version}，但自动重启没能开始",
@@ -3959,6 +3861,7 @@ async def _finish_update_after_success(to_version: str, restart: dict | None,
     await asyncio.to_thread(_write_update_done_record, _update_done_payload(to_version))
     _update_state["status"] = "restarting"
     _update_state["message"] = f"已更新到 {to_version}，正在自动重启服务"
+    _update_state["restart_required"] = False
     _update_state["restart_started_at"] = time.time()
     if notify:
         # 先通知再退出：通知要在线程里发 HTTP，退出任务一旦跑起来就可能把它带走
@@ -3984,10 +3887,10 @@ class _UpdateRunRequest(BaseModel):
 
 async def _run_update(from_version: str, to_version: str, *,
                       restart: dict | None = None, notify: bool = False) -> None:
-    """跑 tools/update.py：下载代码包覆盖 → 装依赖 → 构建前端，成功后自动重启服务。
+    """跑 tools/update.py：下载代码包覆盖 → 装依赖 → 构建前端。
 
-    ``notify=True`` 表示这次是定时自动更新的：失败、重启没起来时都额外推一条微信通知
-    （面板里的提示走同一套文案）。
+    ``restart`` 不为空时才自动重启；自动检查路径传 None，等用户确认后再重启。
+    ``notify=True`` 表示这次是自动检查触发的更新：失败时额外推一条微信通知。
     """
     label = _job_label("update")
     os.makedirs(os.path.dirname(UPDATE_LOG_PATH), exist_ok=True)
@@ -4008,6 +3911,7 @@ async def _run_update(from_version: str, to_version: str, *,
             await _finish_update_after_success(to_version, restart, notify=notify)
         else:
             _update_state["status"] = "failed"
+            _update_state["restart_required"] = False
             _update_state["message"] = f"{label}失败 (exit code {proc.returncode})"
             if notify:
                 await _report_auto_update_problem(
@@ -4016,6 +3920,7 @@ async def _run_update(from_version: str, to_version: str, *,
                 )
     except Exception as exc:
         _update_state["status"] = "failed"
+        _update_state["restart_required"] = False
         _update_state["message"] = f"{label}错误: {exc}"
         if notify:
             await _report_auto_update_problem(f"自动更新出错：{exc}")
@@ -4027,8 +3932,8 @@ async def _run_update(from_version: str, to_version: str, *,
 def _start_update_task(check: dict, *, want_restart: bool, notify: bool) -> dict:
     """把「开始更新」落成状态 + 后台任务。
 
-    面板上的「立即更新」按钮和定时自动更新共用这一段，两边的行为因此完全一致
-    （同一份脚本、同一套自动重启、同一份日志），差别只在要不要发微信通知。
+    面板「立即更新」和自动检查发现新版本共用这一段；自动检查路径传
+    want_restart=False，下载完成后再由用户在弹窗里确认是否重启。
     """
     to_version = check["remote_version"]
     from_version = _version.VERSION
@@ -4050,6 +3955,7 @@ def _start_update_task(check: dict, *, want_restart: bool, notify: bool) -> dict
         "requested_at": time.time(),
         "auto_restart": bool(restart),
         "auto_started": bool(notify),      # 面板据此说明「这次是自动开始的更新」
+        "restart_required": False,
         "restart_started_at": None,
         # 逐版本变更（重启后弹「更新完成」提示时要用它显示「更新内容」）
         "versions": list(check.get("versions") or []),
@@ -4069,6 +3975,8 @@ def _start_update_task(check: dict, *, want_restart: bool, notify: bool) -> dict
 async def update_run(req: _UpdateRunRequest | None = None):
     if _update_state["status"] == "running":
         return JSONResponse({"error": "更新已在进行中"}, status_code=409)
+    if _update_state.get("restart_required"):
+        return JSONResponse({"error": "新版本已下载，请先重启服务"}, status_code=409)
     if _scrape_state["status"] == "running":
         return JSONResponse({"error": "有采集任务在运行，请先停止再更新"}, status_code=409)
 
@@ -4105,9 +4013,11 @@ async def update_status():
         "auto_restart": bool(_update_state.get("auto_restart")),
         # 这次更新是不是定时自动开始的（面板据此把说明写成「自动更新」而不是「你点的」）
         "auto_started": bool(_update_state.get("auto_started")),
-        # 定时检查更新的状态跟着这个轮询一起刷新：面板停在「关于」页时，自动检查
-        # 跑完能马上显示出来，不必再开一个接口。
-        "schedule": _update_schedule_payload(),
+        # 代码已替换、等待用户确认重启
+        "restart_required": bool(_update_state.get("restart_required")),
+        "versions": list(_update_state.get("versions") or []),
+        # 自动检查更新的状态跟着这个轮询一起刷新（固定每小时一次，只读）
+        "auto_check": _update_auto_check_payload(),
     }
 
 

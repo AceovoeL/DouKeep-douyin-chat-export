@@ -792,8 +792,8 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .ab-autocheck-row select:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
 .ab-autocheck-row select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
 .ab-autocheck-row .btn { height: 32px; padding-top: 0; padding-bottom: 0; }
-.ab-autocheck #updateSchMeta.ok { color: var(--green); }
-.ab-autocheck #updateSchMeta.error { color: var(--red); }
+.ab-autocheck #updateAutoCheckMeta.ok { color: var(--green); }
+.ab-autocheck #updateAutoCheckMeta.error { color: var(--red); }
 /* 「发现新版本时自动更新」：跟上面的时间表用一条细线隔开，开关在左、说明在右 */
 .ab-autocheck-auto {
   display: flex; align-items: flex-start; gap: 10px;
@@ -2179,6 +2179,27 @@ select, input[type=text], input[type=password], textarea {
     </div>
   </div>
 </div>
+<div id="updateReadyModal" class="confirm-modal" hidden onclick="if(event.target===this)closeUpdateReadyModal()">
+  <div class="confirm-dialog ab-dialog" role="dialog" aria-modal="true" aria-labelledby="updateReadyTitle">
+    <div class="confirm-head">
+      <div class="confirm-icon ab-icon" aria-hidden="true">⇪</div>
+      <div style="min-width:0">
+        <div class="confirm-title" id="updateReadyTitle" data-i18n="aboutUpdateReadyTitle">新版本已就绪</div>
+        <div class="ab-version-range" id="updateReadyRange"></div>
+      </div>
+    </div>
+    <div class="ab-dialog-body">
+      <div class="ab-dialog-sub" data-i18n="aboutUpdateDetailTitle">各版本更新内容</div>
+      <div class="ab-rels" id="updateReadyRels"></div>
+    </div>
+    <div class="ab-dialog-note" data-i18n="aboutUpdateReadyNote">新版本已经下载并替换了代码，重启服务后生效。聊天记录、设置等数据不受影响。</div>
+    <div class="confirm-actions">
+      <button class="btn btn-outline" type="button" id="updateReadyLater" onclick="closeUpdateReadyModal()" data-i18n="aboutUpdateLater">稍后再说</button>
+      <button class="btn btn-primary" type="button" id="updateReadyRestart" onclick="restartUpdateService()" data-i18n="aboutUpdateRestartNow">重启服务</button>
+    </div>
+    <div class="meta error" id="updateReadyError" hidden></div>
+  </div>
+</div>
 <div id="envModal" class="confirm-modal" hidden onclick="if(event.target===this)closeEnvModal()">
   <div class="confirm-dialog env-dialog" role="dialog" aria-modal="true" aria-labelledby="envModalTitle">
     <div class="confirm-head">
@@ -2946,109 +2967,13 @@ select, input[type=text], input[type=password], textarea {
           <button class="btn btn-danger" id="updateForceBtn" onclick="forceUpdate()" style="display:none" data-i18n="aboutUpdateForce">仍然更新</button>
         </div>
 
-        <!-- 定时自动检查更新：到点自己比对一次版本。它只「看」不「改」，真正换代码
-             仍然要用户点上面的「立即更新」；配了 Server酱 时发现有新版本会推送到微信。 -->
+        <!-- 自动检查更新由服务固定执行：启动时一次，之后每小时一次，不提供开关。 -->
         <div class="ab-autocheck" id="abAutoCheck">
           <div class="ab-token-head">
-            <span data-i18n="aboutAutoCheckTitle">定时自动检查更新</span>
-            <label class="switch">
-              <input type="checkbox" id="updateSchEnabled">
-              <span class="slider"></span>
-            </label>
+            <span data-i18n="aboutAutoCheckTitle">自动检查更新</span>
           </div>
-          <div class="ab-token-note" data-i18n="aboutAutoCheckNote">到点自动比对远端版本，服务没运行时错过的不补跑。</div>
-          <!-- 时间表和「定时」页的定时采集是同一套勾选逻辑（每天 / 每周几 / 每月哪几天 +
-               好多个时间点），所以同一天可以检查好几次。这里只画复选框，规则 ⇄ 勾选的换算
-               两边共用同一批 JS 函数，免得同样的规则两处各写一遍、还各错一遍。 -->
-          <div class="ab-autocheck-sched">
-            <div class="sched-line">
-              <span class="sched-label" data-i18n="schedRepeat">重复</span>
-              <button type="button" class="sched-value-btn" id="updateSchModeBtn"
-                onclick="openSchedPick('mode', 'update')" aria-haspopup="dialog"></button>
-            </div>
-
-            <div class="sched-line" id="updateSchWeekdayLine" hidden>
-              <span class="sched-label" data-i18n="schedWeekdays">星期几</span>
-              <div class="sched-body">
-                <div class="sched-picks sched-picks-week" id="updateSchWeekdays"></div>
-                <div class="sched-quick">
-                  <span class="cron-preset" onclick="quickUpdateSchWeekdays('work')" data-i18n="schedWorkdays">工作日</span>
-                  <span class="cron-preset" onclick="quickUpdateSchWeekdays('weekend')" data-i18n="schedWeekend">周末</span>
-                  <span class="cron-preset" onclick="quickUpdateSchWeekdays('all')" data-i18n="selectAll">全选</span>
-                  <span class="cron-preset" onclick="quickUpdateSchWeekdays('none')" data-i18n="selectNone">清空</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="sched-line" id="updateSchMonthdayLine" hidden>
-              <span class="sched-label" data-i18n="schedMonthdays">每月哪几天</span>
-              <div class="sched-body">
-                <div class="sched-picks sched-picks-days" id="updateSchMonthdays"></div>
-                <div class="sched-quick">
-                  <span class="cron-preset" onclick="quickUpdateSchMonthdays('1')" data-i18n="schedDay1">1日</span>
-                  <span class="cron-preset" onclick="quickUpdateSchMonthdays('1,15')" data-i18n="schedDay1and15">1日、15日</span>
-                  <span class="cron-preset" onclick="quickUpdateSchMonthdays('all')" data-i18n="selectAll">全选</span>
-                  <span class="cron-preset" onclick="quickUpdateSchMonthdays('none')" data-i18n="selectNone">清空</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="sched-line">
-              <span class="sched-label" data-i18n="schedTimes">几点执行</span>
-              <div class="sched-body">
-                <div class="sched-picks" id="updateSchHours"></div>
-              </div>
-            </div>
-
-            <div class="sched-line">
-              <span class="sched-label" data-i18n="schedMinute">分钟</span>
-              <div class="sched-body">
-                <div class="sched-picks sched-picks-minute" id="updateSchMinutePicks"></div>
-                <div class="sched-minute-slot">
-                  <button type="button" class="sched-value-btn sched-value-btn-plain" id="updateSchMinuteBtn"
-                    onclick="openSchedPick('minute', 'update')" aria-haspopup="dialog"></button>
-                </div>
-                <span class="sched-hint" data-i18n="schedMinuteHint">上面所有时间点共用「分钟」这一项。</span>
-              </div>
-            </div>
-
-            <div class="sched-line">
-              <span class="sched-label" data-i18n="schedPresets">常用</span>
-              <div class="sched-body">
-                <div class="sched-quick">
-                  <span class="cron-preset" onclick="applyUpdateSchedPreset('dailyNight')" data-i18n="schedPresetDailyNight">每天晚上8点</span>
-                  <span class="cron-preset" onclick="applyUpdateSchedPreset('dailyTwice')" data-i18n="schedPresetDailyTwice">每天早8点 + 晚8点</span>
-                  <span class="cron-preset" onclick="applyUpdateSchedPreset('dailyThree')" data-i18n="aboutAutoCheckPresetDailyThree">每天早8点 + 中午12点 + 晚8点</span>
-                  <span class="cron-preset" onclick="applyUpdateSchedPreset('monThuNight')" data-i18n="schedPresetMonThuNight">每周一、周四晚8点</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="sched-summary" id="updateSchSummary"></div>
-          <div class="ab-autocheck-row">
-            <button class="btn btn-primary btn-sm" id="updateSchSaveBtn" onclick="saveUpdateSchedule()" data-i18n="apply">应用</button>
-          </div>
-          <div class="meta" id="updateSchMeta"></div>
-
-          <!-- 「发现新版本时自动更新」：打开后，到点检查发现有新版就自己下载代码包、装依赖、
-               构建前端并重启服务。默认关 —— 只有开了定时检查、且几道安全阀都放行才会动手
-               （有采集/转写/下载任务在运行时只发通知）。
-               它跟时间表是两件事：勾选框一动就立刻存（onchange → saveAutoUpdateSwitch），
-               不用再去点上面的「应用」——「应用」只管上面那张时间表。 -->
-          <div class="ab-autocheck-auto">
-            <label class="switch">
-              <input type="checkbox" id="updateSchAuto" onchange="saveAutoUpdateSwitch()">
-              <span class="slider"></span>
-            </label>
-            <div>
-              <div class="ab-autocheck-auto-title">
-                <span data-i18n="aboutAutoCheckAutoUpdate">发现新版本时自动更新</span>
-                <span class="ab-instant-hint" data-i18n="aboutAutoCheckAutoInstant">勾选后立即生效。</span>
-              </div>
-              <div class="ab-token-note" data-i18n="aboutAutoCheckAutoNote">发现新版本会下载安装并重启服务。有任务在运行时只发通知。</div>
-            </div>
-          </div>
+          <div class="ab-token-note" data-i18n="aboutAutoCheckNote">服务启动时检查一次，之后每小时检查一次。发现新版本会下载并替换代码，重启服务后生效。</div>
+          <div class="meta" id="updateAutoCheckMeta"></div>
         </div>
 
         <!-- 一次检测要连 GitHub，慢的时候得等十几秒；这里实时打印它走到哪一步了，
@@ -3682,6 +3607,11 @@ const T = {
     aboutUpdateRestartDone: (v) => `已更新到 v${v}，服务已自动重启完成。`,
     aboutUpdateRestartTimeout: '服务还没起来，请看 restart.log 与 server.log。',
     aboutUpdateStale: (v) => `服务已经恢复，但版本还是 v${v}：这次没能自动重启，请手动重启一次。`,
+    aboutUpdateReadyTitle: '新版本已就绪',
+    aboutUpdateReadyNote: '新版本已经下载并替换了代码，重启服务后生效。聊天记录、设置等数据不受影响。',
+    aboutUpdateRestartNow: '重启服务',
+    aboutUpdateRestartingNow: '正在重启服务…',
+    aboutUpdateRestartFailed: (msg) => `重启失败：${msg}`,
     aboutUpdateLater: '稍后再说',
     aboutUpdateNow: '立即更新',
     aboutUpdateCancel: '取消更新',
@@ -3709,8 +3639,8 @@ const T = {
     aboutTokenStep4: '生成后复制粘贴到上面保存；Token 只在保存时校验一次',
     aboutTokenClassic: '也可以用经典 Token（classic），只勾 repo。',
     aboutUpdateRunning: (cur, latest) => `正在更新 ${cur} → ${latest}…`,
-    aboutUpdateRunningAuto: (cur, latest) => `定时自动更新正在进行：${cur} → ${latest}（装完会自动重启服务）`,
-    aboutUpdateDone: (v) => `已更新到 ${v}，重启后端服务后生效。`,
+    aboutUpdateRunningAuto: (cur, latest) => `正在自动更新：${cur} → ${latest}（完成后会提示重启服务）`,
+    aboutUpdateDone: (v) => `新版本 ${v} 已就绪，重启服务后生效。`,
     aboutUpdateFailed: '更新失败，详情见下方日志。',
     aboutUpdateRestart: '更新已结束，请重启后端服务后生效。',
     aboutUpdateCancelled: '更新已取消。',
@@ -3771,21 +3701,22 @@ const T = {
     updateDoneOk: '知道了',
     updateDoneTagAuto: '自动收起',
     updateDoneTagSeen: '已查看',
-    aboutAutoCheckTitle: '定时自动检查更新',
-    aboutAutoCheckNote: '到点自动比对远端版本，服务没运行时错过的不补跑。',
+    aboutAutoCheckTitle: '自动检查更新',
+    aboutAutoCheckNote: '服务启动时检查一次，之后每小时检查一次。发现新版本会下载并替换代码，重启服务后生效。',
     aboutAutoCheckAutoUpdate: '发现新版本时自动更新',
     aboutAutoCheckAutoNote: '发现新版本会下载安装并重启服务。有任务在运行时只发通知。',
     aboutAutoCheckAutoInstant: '勾选后立即生效。',
     aboutAutoCheckAutoSaved: (on) => on ? '已保存：发现新版本时会自动更新。' : '已保存：不再自动更新，只发通知。',
     aboutAutoCheckAutoNeedApply: '设置还没读回来，请先点上面的「应用」保存一次。',
-    aboutAutoCheckAutoStarted: '已开始自动更新，装完会自动重启服务。',
-    aboutAutoCheckAutoSkippedUpdating: '自动更新跳过：已经有一次更新在进行中。',
+    aboutAutoCheckAutoStarted: '已开始自动下载新版本，完成后会提示重启服务。',
+    aboutAutoCheckAutoSkippedUpdating: '已有更新在进行中，这次跳过。',
     aboutAutoCheckAutoSkippedBusy: (jobs) => `自动更新跳过：有任务正在运行（${jobs}），等它跑完再试。`,
     aboutAutoCheckAutoSkippedDirty: '自动更新跳过：本地有还没提交的代码改动。',
     aboutAutoCheckAutoSkippedForeign: '自动更新跳过：当前仓库地址不是本项目的更新源。',
     aboutAutoCheckAutoSkippedUnknown: '自动更新跳过：这次没有自动安装。',
     aboutAutoCheckOff: '定时自动检查已关闭。',
     aboutAutoCheckNext: (when) => `下次自动检查：${when}`,
+    aboutAutoCheckStarting: '正在准备检查更新…',
     aboutAutoCheckNextUnknown: '下次自动检查：时间还没排好，点一下「应用」即可。',
     aboutAutoCheckFound: (at, v) => `上次自动检查 ${at}：发现新版本 v${v}`,
     aboutAutoCheckLatest: (at, v) => `上次自动检查 ${at}：已是最新版本 v${v}`,
@@ -4382,6 +4313,11 @@ const T = {
     aboutUpdateRestartDone: (v) => `Updated to v${v}; the service restarted automatically.`,
     aboutUpdateRestartTimeout: 'The service has not come back. Check restart.log and server.log.',
     aboutUpdateStale: (v) => `The service is back but still on v${v}: the automatic restart did not take effect — please restart it once by hand.`,
+    aboutUpdateReadyTitle: 'Update ready',
+    aboutUpdateReadyNote: 'The new version has been downloaded and applied. Restart the service to use it. Chats, settings and other data are unaffected.',
+    aboutUpdateRestartNow: 'Restart service',
+    aboutUpdateRestartingNow: 'Restarting service…',
+    aboutUpdateRestartFailed: (msg) => `Restart failed: ${msg}`,
     aboutUpdateLater: 'Later',
     aboutUpdateNow: 'Update now',
     aboutUpdateCancel: 'Cancel update',
@@ -4409,8 +4345,8 @@ const T = {
     aboutTokenStep4: 'Copy the token and paste it above; it is verified once on save',
     aboutTokenClassic: 'A classic token with only the repo scope also works.',
     aboutUpdateRunning: (cur, latest) => `Updating ${cur} → ${latest}…`,
-    aboutUpdateRunningAuto: (cur, latest) => `Scheduled automatic update running: ${cur} → ${latest} (the service restarts when it finishes)`,
-    aboutUpdateDone: (v) => `Updated to ${v}. Restart the backend service to apply.`,
+    aboutUpdateRunningAuto: (cur, latest) => `Updating automatically: ${cur} → ${latest} (you will be asked to restart when ready)`,
+    aboutUpdateDone: (v) => `Version ${v} is ready and will take effect after restart.`,
     aboutUpdateFailed: 'Update failed — see the log below.',
     aboutUpdateRestart: 'The update finished. Restart the backend service to apply it.',
     aboutUpdateCancelled: 'Update cancelled.',
@@ -4471,15 +4407,15 @@ const T = {
     updateDoneOk: 'Got it',
     updateDoneTagAuto: 'auto',
     updateDoneTagSeen: 'seen',
-    aboutAutoCheckTitle: 'Scheduled update check',
-    aboutAutoCheckNote: 'Compares versions at the chosen times; a run missed while the service was off is skipped.',
+    aboutAutoCheckTitle: 'Automatic update check',
+    aboutAutoCheckNote: 'Checks once at startup, then every hour. New versions are downloaded and applied; the service restarts after you confirm.',
     aboutAutoCheckAutoUpdate: 'Install new versions automatically',
     aboutAutoCheckAutoNote: 'New versions are downloaded, installed and the service restarts. Running jobs only trigger a notification.',
     aboutAutoCheckAutoInstant: 'takes effect immediately',
     aboutAutoCheckAutoSaved: (on) => on ? 'Saved: new versions will be installed automatically.' : 'Saved: notifications only, no automatic install.',
     aboutAutoCheckAutoNeedApply: 'settings are not loaded yet — hit Apply once first.',
-    aboutAutoCheckAutoStarted: 'Automatic update started; the service restarts when it finishes.',
-    aboutAutoCheckAutoSkippedUpdating: 'Automatic update skipped: another update is already running.',
+    aboutAutoCheckAutoStarted: 'Downloading the new version; you will be asked to restart when it is ready.',
+    aboutAutoCheckAutoSkippedUpdating: 'Another update is already running; this check was skipped.',
     // 任务名由后端给的是中文（微信通知也是中文），英文界面下不硬塞进去，改说「有任务在跑」
     aboutAutoCheckAutoSkippedBusy: () => 'Automatic update skipped: a task is still running — it will be retried on the next check.',
     aboutAutoCheckAutoSkippedDirty: 'Automatic update skipped: there are uncommitted local changes.',
@@ -4487,6 +4423,7 @@ const T = {
     aboutAutoCheckAutoSkippedUnknown: 'Automatic update skipped this time.',
     aboutAutoCheckOff: 'Scheduled check is off.',
     aboutAutoCheckNext: (when) => `Next automatic check: ${when}`,
+    aboutAutoCheckStarting: 'Preparing update check…',
     aboutAutoCheckNextUnknown: 'Next automatic check: not scheduled yet — hit Apply once.',
     aboutAutoCheckFound: (at, v) => `Last automatic check ${at}: new version v${v} available`,
     aboutAutoCheckLatest: (at, v) => `Last automatic check ${at}: already on the latest version v${v}`,
@@ -4567,10 +4504,6 @@ function setLang(l) {
   if (document.getElementById('apPickerModal') && !document.getElementById('apPickerModal').hidden) renderPicker();
   // About 页的动态文案（版本号、检测结果）要跟着语言重绘
   renderPanelInfo();
-  // 「定时自动检查」的勾选框和摘要句都是拼出来的，切语言也要重画
-  // （两个弹窗按钮上的字也在 renderSchedUI 里刷；没读过服务端设置也要画一次，
-  //   否则「关于」页那两个按钮会留着上一门语言的旧字）
-  renderUpdateScheduleUI();
   renderEnvResult();
   renderEnvSummary();
   // 日志页顶部那行「大小 · 更新于 …」是拼出来的，切语言也要重画
@@ -4615,7 +4548,6 @@ function showPage(id) {
     // 版本号与更新状态每次进页面都刷新一遍
     loadPanelInfo();
     loadGithubTokenStatus();
-    loadUpdateSchedule();
     pollUpdate();
   }
   if (id === 'logs') {
@@ -5762,7 +5694,7 @@ let schedUI = { mode: 'daily', weekdays: [], monthdays: [], hours: [20], minute:
 let schedDirty = false;       // 用户动过勾选、还没点「应用」
 let schedServerCron = null;   // 上次从服务端读到的表达式（用来判断要不要重画）
 
-/* 「定时」页那套勾选框的元素 id（另一套见 SCHED_UPDATE_IDS） */
+/* 「定时」页那套勾选框的元素 id */
 const SCHED_IDS = {
   weekdays: 'schedWeekdays', monthdays: 'schedMonthdays', hours: 'schedHours',
   minute: 'schedMinute', minuteBtn: 'schedMinuteBtn', minutePicks: 'schedMinutePicks',
@@ -5800,17 +5732,7 @@ function schedUIToRule(ui = schedUI) {
   };
 }
 
-/* ── 勾选式时间表的公共零件 ────────────────────────────────────────────────
-   面板上有两处用同一个时间表：「定时」页的定时采集，和「关于」页的定时检查更新。
-   两处的选项长得一样（每天 / 每周几 / 每月哪几天 + 好多个时间点），所以这里的
-   零件都带一个「元素 id 表」参数：传哪套 id 就画哪一套，规则 ⇄ 勾选的换算完全共用。 */
-const SCHED_UPDATE_IDS = {
-  weekdays: 'updateSchWeekdays', monthdays: 'updateSchMonthdays', hours: 'updateSchHours',
-  minute: 'updateSchMinute', minuteBtn: 'updateSchMinuteBtn', minutePicks: 'updateSchMinutePicks',
-  mode: 'updateSchMode', modeBtn: 'updateSchModeBtn', weekdayLine: 'updateSchWeekdayLine',
-  monthdayLine: 'updateSchMonthdayLine', summary: 'updateSchSummary',
-  dayLabel: 'day',
-};
+/* ── 勾选式时间表的公共零件（「定时」页的定时采集） ─────────────────────── */
 
 /* 「每周几」的中文名（simple_rule_text 那套）：只有星期几的表用得上 */
 function renderSchedWeekdayLabels(ids) {
@@ -5839,8 +5761,7 @@ function buildSchedulePicks(ids = SCHED_IDS) {
   fillSchedPicks(ids.monthdays, SCHED_MONTHDAYS, 'monthday', d => t('schedDayLabel', d));
   fillSchedPicks(ids.hours, SCHED_HOURS, 'hour', h => t('schedHourLabel', h));
   buildSchedMinutePicks(ids);
-  if (ids === SCHED_IDS) renderScheduleUI();
-  else renderUpdateScheduleUI();
+  renderScheduleUI();
 }
 
 /** 摊在页面上的常用分钟。分钟只能有一个值，所以它其实是单选：
@@ -5848,7 +5769,7 @@ function buildSchedulePicks(ids = SCHED_IDS) {
 function buildSchedMinutePicks(ids) {
   const box = document.getElementById(ids.minutePicks);
   const btn = document.getElementById(ids.minuteBtn);
-  const ui = ids === SCHED_UPDATE_IDS ? updateSchUI : schedUI;
+  const ui = schedUI;
   if (box) {
     box.innerHTML = '';
     SCHED_MINUTE_COMMON.forEach(m => {
@@ -5882,11 +5803,8 @@ function renderSchedMinuteBtn(ids, ui) {
 }
 
 function onSchedMinutePickChange(minute, ids) {
-  const isUpdate = ids === SCHED_UPDATE_IDS;
-  if (isUpdate) updateSchUI.minute = minute;
-  else schedUI.minute = minute;
-  if (isUpdate) reReadUpdateSchUI();
-  else markSchedDirty();
+  schedUI.minute = minute;
+  markSchedDirty();
 }
 
 /** 把常用分钟那排勾选框 + 「自定义」按钮画成当前状态（切语言、读回服务端设置时都重画）。 */
@@ -5918,8 +5836,7 @@ function schedPick(kind, value, label) {
 
 /** 当前选中的分钟数（「分钟」那个按钮点开的弹窗里选的就是它）。 */
 function schedMinuteOf(ids) {
-  const ui = ids === SCHED_IDS ? schedUI : updateSchUI;
-  return Number((ui && ui.minute) || 0);
+  return Number((schedUI && schedUI.minute) || 0);
 }
 
 /** 一组勾选框 → 一份时间表（保存和显示摘要都读它）。 */
@@ -5972,7 +5889,7 @@ function renderSchedUI(ui, ids, dirty = false) {
   if (monthdayLine) monthdayLine.hidden = ui.mode !== 'monthly';
   const tag = document.getElementById(ids.dirty);
   if (tag) tag.hidden = !dirty;
-  renderSchedSummary(ui, ids, ids.summaryKind || 'collect');
+  renderSchedSummary(ui, ids);
 }
 
 function renderScheduleUI() {
@@ -5991,34 +5908,26 @@ function schedWeekdayListText(values) {
   return schedListText(values, v => 'weekday' + v);
 }
 
-/** 把当前勾选说成一句人话。kind='check' 是定时检查更新，默认是定时采集。 */
-function renderSchedSummary(ui, ids, kind = 'collect') {
+/** 把当前勾选说成一句人话。 */
+function renderSchedSummary(ui, ids) {
   const box = document.getElementById(ids.summary);
   if (!box) return;
   box.classList.remove('warn');
   const need = (key) => { box.textContent = t(key); box.classList.add('warn'); };
   // 时间点要现算：读到服务端设置之前，状态里只有 hours + minute，没有 times。
-  // 早先这里直接读 ui.times.length，页面一加载就抛错，把整页脚本打断 ——
-  // 结果登录判断没跑，用户看到一个永远填不对的密码框（v1.3.6 的严重 bug）。
   if (!schedTimesOf(ui).length) return need('schedNeedHours');
   const times = schedTimesText(ui);
   if (ui.mode === 'weekly') {
     if (!ui.weekdays.length) return need('schedNeedWeekdays');
-    box.textContent = kind === 'check'
-      ? t('aboutAutoCheckSummaryWeekly', schedWeekdayListText(ui.weekdays), times)
-      : t('schedSummaryWeekly', schedWeekdayListText(ui.weekdays), times);
+    box.textContent = t('schedSummaryWeekly', schedWeekdayListText(ui.weekdays), times);
     return;
   }
   if (ui.mode === 'monthly') {
     if (!ui.monthdays.length) return need('schedNeedMonthdays');
-    box.textContent = kind === 'check'
-      ? t('aboutAutoCheckSummaryMonthly', schedListText(ui.monthdays), times)
-      : t('schedSummaryMonthly', schedListText(ui.monthdays), times);
+    box.textContent = t('schedSummaryMonthly', schedListText(ui.monthdays), times);
     return;
   }
-  box.textContent = kind === 'check'
-    ? t('aboutAutoCheckSummaryDaily', times)
-    : t('schedSummaryDaily', times);
+  box.textContent = t('schedSummaryDaily', times);
 }
 
 function schedTimeText(hour, ui = schedUI) {
@@ -6027,7 +5936,7 @@ function schedTimeText(hour, ui = schedUI) {
 }
 
 /** 一份时间表里的时间点：优先用 rule 带来的 times，没有就按「勾选的小时 + 分钟」现算。
-    两个状态对象（schedUI / updateSchUI）在读到服务端设置之前只有 hours + minute。 */
+    状态对象 schedUI 在读到服务端设置之前只有 hours + minute。 */
 function schedTimesOf(ui = schedUI) {
   // 有勾选的小时就从「小时 + 分钟」现算：用户刚改完分钟/小时，摘要得立刻跟着变，
   // 不能还念着服务端那份 rule 里的旧 times。
@@ -6058,14 +5967,11 @@ let schedPickCloseTimer = null;
 
 const SCHED_PICK_TARGETS = {
   collect: { ui: () => schedUI, apply: () => markSchedDirty() },
-  update: { ui: () => updateSchUI, apply: () => reReadUpdateSchUI() },
 };
 
-/** 这套元素 id 属于哪张表（'collect' / 'update'）—— 状态太早或不是这两套就返回 null。 */
 function schedPickTargetOf(ids) {
   if (!ids) return null;
   if (ids === SCHED_IDS) return 'collect';
-  if (ids === SCHED_UPDATE_IDS) return 'update';
   return null;
 }
 
@@ -6155,12 +6061,8 @@ function onSchedEnabledChange() { markSchedDirty(); }
 
 function onSchedPickChange(event) {
   const input = event.target;
-  // 两处共用同一批复选框：看它挂在哪张表下面，就改哪一张表的勾选状态
-  const isUpdate = input.closest('#updateSchHours, #updateSchWeekdays, #updateSchMonthdays');
-  schedSetPicked(input.dataset.schedKind, Number(input.dataset.schedValue), input.checked,
-    isUpdate ? updateSchUI : schedUI);
-  if (isUpdate) reReadUpdateSchUI();
-  else markSchedDirty();
+  schedSetPicked(input.dataset.schedKind, Number(input.dataset.schedValue), input.checked, schedUI);
+  markSchedDirty();
 }
 
 function quickSchedWeekdays(which) {
@@ -9815,8 +9717,7 @@ function renderPanelInfo() {
   }
   if (updateCheckData) renderUpdateResult(updateCheckData, { keepDetails: true });
   // 定时检查更新的摘要行也要跟着语言重绘（勾选框里的字由 buildSchedulePicks 重建）
-  buildSchedulePicks(SCHED_UPDATE_IDS);
-  renderUpdateScheduleInfo(updateScheduleData);
+  renderAutoCheckInfo(updateStatusData && updateStatusData.auto_check);
   renderUpdateStatus(updateStatusData);
   renderUpdateLogVisibility();
   // 刚自动重启完就刷新过页面的话，确认一句「已经换成新版本了」（放在最后，让它压住
@@ -10208,10 +10109,15 @@ function renderUpdateStatus(data) {
   if (stopBtn) stopBtn.style.display = status === 'running' ? '' : 'none';
   if (forceBtn) forceBtn.style.display = status === 'dirty' ? '' : 'none';
 
-  // 定时检查更新的状态跟着这个 4 秒轮询一起刷新（自动检查跑完能马上看到）
-  if (data.schedule) {
-    updateScheduleData = data.schedule;
-    renderUpdateScheduleInfo(updateScheduleData);
+  // 自动检查更新的状态跟着这个轮询一起刷新（只读）
+  if (data.auto_check) renderAutoCheckInfo(data.auto_check);
+  if (data.restart_required && data.status === 'completed') {
+    maybeShowUpdateReady({
+      update_ready: true,
+      from_version: data.from_version,
+      to_version: data.to_version,
+      versions: data.versions || [],
+    });
   }
 
   if (status === 'running') {
@@ -10643,245 +10549,107 @@ async function checkLogsRestart() {
 }
 
 
-/* ── 定时自动检查更新（「关于」页） ────────────────────────────────────────
-   设置存在后端（panel_config.json 的 update_schedule 里），这里只负责填表单、
-   显示「下次检查」和「上次检查结果」。时间表和「定时」页的定时采集是同一套
-   勾选逻辑（每天 / 每周几 / 每月哪几天 + 好多个时间点），画勾选的零件也是同一批
-   函数（见上面的 SCHED_UPDATE_IDS / buildSchedulePicks / renderSchedUI），所以
-   同一天可以检查好几次。表单只在进入页面和保存之后填一次 —— 每 4 秒一次的状态
-   轮询只刷新提示行，不会把用户正在改的值覆盖掉。 */
-let updateScheduleData = null;
+/* ── 自动检查更新（「关于」页）与「新版本已就绪」弹窗 ──────────────────────
+   自动检查由后端固定执行：启动时一次，之后每小时一次，这里只显示最近结果。
+   下载并替换代码后，打开管理面板或聊天查看器会弹窗询问是否重启服务。 */
+let updateReadyCurrent = null;
+let updateReadyDismissedFor = '';
+let updateReadyRestarting = false;
 
-//: 立刻生效的开关存好之后，绿色那行「已保存」要留到什么时候（时间戳）。
-//: 更新状态的轮询是 1.5 秒一次，不留住的话这行字一闪就没了，用户根本看不见。
-const UPDATE_SCHED_SAVED_MS = 6000;
-let updateSchedSavedUntil = 0;
-
-//: 「关于」页那一半的勾选状态（结构和 schedUI 一样，画的时候用 SCHED_UPDATE_IDS）
-let updateSchUI = { mode: 'daily', weekdays: [], monthdays: [], hours: [9, 20], minute: 0,
-                    times: ['09:00', '20:00'] };
-
-async function loadUpdateSchedule() {
-  // 星期几标签由 JS 按当前语言生成，切过语言之后要重画
-  renderSchedWeekdayLabels(SCHED_UPDATE_IDS);
-  try {
-    const r = await fetch('/panel/api/update/schedule');
-    if (!r.ok) return;
-    updateScheduleData = await r.json();
-  } catch { return; }
-  fillUpdateScheduleForm(updateScheduleData);
-  renderUpdateScheduleInfo(updateScheduleData);
-}
-
-/** 后端给的是收拾干净之后的规则（data.rule）；实在没有就退回默认那一份。 */
-function updateScheduleRule(data) {
-  const rule = (data && data.rule) || ((data && data.schedule) || {}).rule;
-  return rule || { mode: 'daily', weekdays: [], monthdays: [], times: ['09:00'] };
-}
-
-function fillUpdateScheduleForm(data) {
-  const s = (data && data.schedule) || {};
-  const enabled = document.getElementById('updateSchEnabled');
-  if (enabled) enabled.checked = !!s.enabled;
-  const auto = document.getElementById('updateSchAuto');
-  if (auto) auto.checked = !!s.auto_update;
-  updateSchUI = schedRuleToUI(updateScheduleRule(data));
-  renderUpdateScheduleUI();
-}
-
-function renderUpdateScheduleUI(dirty = false) {
-  renderSchedUI(updateSchUI, { ...SCHED_UPDATE_IDS, summaryKind: 'check' }, dirty);
-}
-
-function markUpdateSchedDirty() {
-  updateSchUI = schedUIFrom(SCHED_UPDATE_IDS, updateSchUI.mode, updateSchUI);
-  renderUpdateScheduleUI(true);
-}
-
-/** 勾选框 / 「分钟」「重复」两个弹窗改过之后：重新读一遍当前勾选，再画摘要（还没点「应用」）。
-    重复方式只认状态里的 updateSchUI.mode（弹窗选完就写进去了）。 */
-function reReadUpdateSchUI() {
-  updateSchUI = schedUIFrom(SCHED_UPDATE_IDS, updateSchUI.mode, updateSchUI);
-  renderUpdateScheduleUI(true);
-}
-
-function quickUpdateSchWeekdays(which) {
-  const days = { work: [0, 1, 2, 3, 4], weekend: [5, 6], all: [0, 1, 2, 3, 4, 5, 6] };
-  updateSchUI.weekdays = days[which] || [];
-  reReadUpdateSchUI();
-}
-
-function quickUpdateSchMonthdays(which) {
-  if (which === 'all') updateSchUI.monthdays = SCHED_MONTHDAYS.slice();
-  else if (which === 'none') updateSchUI.monthdays = [];
-  else updateSchUI.monthdays = which.split(',').map(Number);
-  reReadUpdateSchUI();
-}
-
-/* 常用组合：一下子把「重复方式 + 时间点」都摆好（真正生效还得点「应用」） */
-const UPDATE_SCHED_PRESETS = {
-  dailyNight:   {mode: 'daily',  weekdays: [],    monthdays: [],     times: ['20:00']},
-  dailyTwice:   {mode: 'daily',  weekdays: [],    monthdays: [],     times: ['08:00', '20:00']},
-  dailyThree:   {mode: 'daily',  weekdays: [],    monthdays: [],     times: ['08:00', '12:00', '20:00']},
-  monThuNight:  {mode: 'weekly', weekdays: [0, 3], monthdays: [],    times: ['20:00']},
-};
-
-function applyUpdateSchedPreset(key) {
-  const preset = UPDATE_SCHED_PRESETS[key];
-  if (!preset) return;
-  updateSchUI = schedRuleToUI(preset);
-  renderUpdateScheduleUI(true);
-}
-
-/* 「这次自动更新做了什么」→ 提示行：跳过原因由后端给代码，这里翻成当前语言。
-   后端也会带一句中文说明（detail），只在代码认不出来时兜底显示它。 */
-const AUTO_UPDATE_SKIP_KEYS = {
-  updating: 'aboutAutoCheckAutoSkippedUpdating',
-  busy: 'aboutAutoCheckAutoSkippedBusy',
-  dirty: 'aboutAutoCheckAutoSkippedDirty',
-  foreign: 'aboutAutoCheckAutoSkippedForeign',
-};
-
-function renderUpdateScheduleInfo(data) {
-  const meta = document.getElementById('updateSchMeta');
+function renderAutoCheckInfo(data) {
+  const meta = document.getElementById('updateAutoCheckMeta');
   if (!meta || !data) return;
-  // 刚刚给过「已保存」的绿字（一勾就生效的开关）：让它多待几秒再被这行提示换回来，
-  // 不然 1.5 秒一次的轮询会把它冲掉，用户看不到任何反馈。
-  const keepSaved = Date.now() < updateSchedSavedUntil;
-  const s = data.schedule || {};
   const lines = [];
-  if (!s.enabled) lines.push(t('aboutAutoCheckOff'));
-  else if (data.next_run) lines.push(t('aboutAutoCheckNext', new Date(data.next_run * 1000).toLocaleString()));
-  else lines.push(t('aboutAutoCheckNextUnknown'));
   const last = data.last_result;
-  if (data.last_run) {
+  if (data.last_run && last) {
     const at = new Date(data.last_run * 1000).toLocaleString();
-    if (last && last.ok && last.update_available) {
+    if (last.ok && last.update_available) {
       lines.push(t('aboutAutoCheckFound', at, last.remote_version));
-      // 真的比本机版本新才点红点：否则手动更新完、上次的旧结果还挂在那里时，
-      // 红点会被每 4 秒一次的轮询重新点亮。
       const current = (aboutInfo && aboutInfo.version) || '0';
       if (compareVersions(last.remote_version, current) > 0) setUpdateDot(true);
-    } else if (last && last.ok) {
+    } else if (last.ok) {
       lines.push(t('aboutAutoCheckLatest', at, last.current_version));
     } else {
-      lines.push(t('aboutAutoCheckFailed', at, (last && last.error) || ''));
+      lines.push(t('aboutAutoCheckFailed', at, last.error || ''));
     }
   }
-  // 自动更新那一路的结果：开始了 / 这次为什么跳过（只检查的开关没开时这里是空的）
   const auto = last && last.auto_update;
   if (auto && auto.action === 'started') {
     lines.push(t('aboutAutoCheckAutoStarted'));
   } else if (auto && auto.action === 'skipped') {
-    const key = AUTO_UPDATE_SKIP_KEYS[auto.code];
-    lines.push(key ? t(key, auto.detail || '') : (auto.detail || t('aboutAutoCheckAutoSkippedUnknown')));
+    lines.push(t('aboutAutoCheckAutoSkippedUpdating'));
   }
-  // 定时检查也会发现新版本：版本号旁边那个「可用」跟着一起更新
   updateAvailableSources.schedule =
     (last && last.ok && last.update_available) ? (last.remote_version || '') : '';
   refreshUpdateAvailableBadge();
-  if (!keepSaved) {
-    meta.className = 'meta';
-    meta.textContent = lines.join('　');
-  }
+  meta.className = 'meta';
+  meta.textContent = lines.join('　');
 }
 
-function setUpdateScheduleError(text) {
-  const meta = document.getElementById('updateSchMeta');
-  if (!meta) return;
-  updateSchedSavedUntil = 0;            // 出错就立刻显示，别再挂着刚才那句「已保存」
-  meta.className = 'meta error';
-  meta.textContent = text;
-}
-
-async function saveUpdateSchedule() {
-  const btn = document.getElementById('updateSchSaveBtn');
-  const enabled = !!document.getElementById('updateSchEnabled')?.checked;
-  const autoUpdate = !!document.getElementById('updateSchAuto')?.checked;
-  // 保存前先按当前勾选重建一次：摘要是「还没应用」的预览，存下去的必须是同一个规则
-  updateSchUI = schedUIFrom(SCHED_UPDATE_IDS, updateSchUI.mode, updateSchUI);
-  if (enabled && !schedTimesOf(updateSchUI).length) {
-    setUpdateScheduleError(t('schedNeedHours'));
-    return;
-  }
-  if (btn) btn.disabled = true;
+async function checkUpdateReadyNotice() {
   try {
-    const r = await fetch('/panel/api/update/schedule', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ enabled, rule: schedUIToRule(updateSchUI), auto_update: autoUpdate }),
-    });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      setUpdateScheduleError(t('aboutAutoCheckSaveFailed', data.error || ''));
-      return;
-    }
-    updateScheduleData = data;
-    fillUpdateScheduleForm(data);
-    renderUpdateScheduleInfo(data);
-  } catch (e) {
-    setUpdateScheduleError(t('aboutAutoCheckSaveFailed', (e && e.message) || e));
-  } finally {
-    if (btn) btn.disabled = false;
-  }
+    const r = await fetch('/panel/api/update/pending', { cache: 'no-store' });
+    if (!r.ok) return;
+    maybeShowUpdateReady(await r.json());
+  } catch {}
 }
 
-/** 绿色的一行「已保存」：给立刻生效的小开关用（留住几秒，之后轮询会换回时间信息）。 */
-function setUpdateScheduleSaved(text) {
-  const meta = document.getElementById('updateSchMeta');
-  if (!meta) return;
-  updateSchedSavedUntil = Date.now() + UPDATE_SCHED_SAVED_MS;
-  meta.className = 'meta ok';
-  meta.textContent = text;
+function maybeShowUpdateReady(data) {
+  if (!data || !data.update_ready) return;
+  const target = data.to_version || '';
+  if (updateReadyDismissedFor === target) return;
+  showUpdateReadyModal(data);
 }
 
-/* 「发现新版本时自动更新」跟上面那张时间表是两件事：这个开关勾上 / 取消就立刻存下去，
-   不用再去点「应用」（用户 2026-10-03 提出的）。为了不误伤，回传的是「上一次真的存下来
-   的那份时间表和总开关」，而不是正摆在界面上、还没点「应用」的预览值 —— 否则用户改了
-   时间表还没应用、顺手拨一下这个开关，改了一半的时间表也被一起存进去了。 */
-let autoUpdateSwitchBusy = false;
+function showUpdateReadyModal(data) {
+  if (!data || !data.update_ready) return;
+  const modal = document.getElementById('updateReadyModal');
+  if (!modal || !modal.hidden) return;
+  updateReadyCurrent = data;
+  const range = document.getElementById('updateReadyRange');
+  if (range) range.textContent = 'v' + (data.from_version || '?') + ' → v' + (data.to_version || '?');
+  renderReleaseList(document.getElementById('updateReadyRels'), data.versions || []);
+  const err = document.getElementById('updateReadyError');
+  if (err) { err.hidden = true; err.textContent = ''; }
+  const btn = document.getElementById('updateReadyRestart');
+  if (btn) { btn.disabled = false; btn.textContent = t('aboutUpdateRestartNow'); }
+  modal.removeAttribute('hidden');
+}
 
-async function saveAutoUpdateSwitch() {
-  const box = document.getElementById('updateSchAuto');
-  if (!box || autoUpdateSwitchBusy) return;       // 请求还没回来时别叠着再发一次
-  const wanted = !!box.checked;
-  const saved = updateScheduleData;
-  const rule = saved ? updateScheduleRule(saved) : null;
-  // 连「存过的时间表」都还没有（进「关于」页那次读取失败了）：说不清要连带存什么，
-  // 不猜 —— 把开关拨回去，让用户按老办法点「应用」。
-  if (!rule) {
-    box.checked = !wanted;
-    setUpdateScheduleError(t('aboutAutoCheckSaveFailed', t('aboutAutoCheckAutoNeedApply')));
-    return;
-  }
-  const enabled = (saved && saved.schedule)
-    ? !!saved.schedule.enabled
-    : !!document.getElementById('updateSchEnabled')?.checked;
-  autoUpdateSwitchBusy = true;
-  box.disabled = true;
+function closeUpdateReadyModal() {
+  if (updateReadyRestarting) return;
+  const modal = document.getElementById('updateReadyModal');
+  if (modal) modal.setAttribute('hidden', '');
+  if (updateReadyCurrent) updateReadyDismissedFor = updateReadyCurrent.to_version || '';
+  updateReadyCurrent = null;
+}
+
+async function restartUpdateService() {
+  if (updateReadyRestarting) return;
+  const btn = document.getElementById('updateReadyRestart');
+  const err = document.getElementById('updateReadyError');
+  updateReadyRestarting = true;
+  if (btn) { btn.disabled = true; btn.textContent = t('aboutUpdateRestartingNow'); }
+  if (err) { err.hidden = true; err.textContent = ''; }
   try {
-    const r = await fetch('/panel/api/update/schedule', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ enabled, rule, auto_update: wanted }),
-    });
+    const r = await fetch('/panel/api/update/restart', { method: 'POST' });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      // 没存上就把开关拨回去：界面显示的和真正存的必须一致，不然用户以为已经开了
-      box.checked = !wanted;
-      setUpdateScheduleError(t('aboutAutoCheckSaveFailed', data.error || ''));
-      return;
+    if (!r.ok || data.ok === false) {
+      const error = new Error(data.error || ('http ' + r.status));
+      error.code = data.code;
+      throw error;
     }
-    updateScheduleData = data;
-    // 只刷新下面那行提示（时间表那一半保持原样：可能正改着还没点「应用」）
-    renderUpdateScheduleInfo(data);
-    setUpdateScheduleSaved(t('aboutAutoCheckAutoSaved', wanted));
+    document.getElementById('updateReadyModal')?.setAttribute('hidden', '');
+    setUpdatePending((updateReadyCurrent && updateReadyCurrent.to_version) || data.to_version || '');
+    updateReadyRestarting = false;
+    startServerWait();
   } catch (e) {
-    box.checked = !wanted;
-    setUpdateScheduleError(t('aboutAutoCheckSaveFailed', (e && e.message) || e));
-  } finally {
-    autoUpdateSwitchBusy = false;
-    box.disabled = false;
+    updateReadyRestarting = false;
+    if (btn) { btn.disabled = false; btn.textContent = t('aboutUpdateRestartNow'); }
+    if (err) {
+      err.hidden = false;
+      err.textContent = t('aboutUpdateRestartFailed', (e && e.message) || e);
+    }
   }
 }
 
@@ -11255,6 +11023,7 @@ async function panelAuthCheck() {
       pollVideoBackfill();
       loadPanelInfo();
       loadGithubTokenStatus();
+      checkUpdateReadyNotice();
       // 第一次进来（本机还没有文字式表情的图片）时间一句要不要下资源包
       checkEmojiPack();
       _startStatusPolling();
@@ -11271,10 +11040,13 @@ async function panelAuthCheck() {
    下一次轮询撞上 401 → _markLoggedOut 弹出登录框并停表；重新登录后
    panelAuthCheck 再开一张新的，不会越叠越多。 */
 let _statusPollTimer = null;
+let _updateReadyPollTimer = null;
 
 function _startStatusPolling() {
   if (_statusPollTimer) return;
   _statusPollTimer = setInterval(loadStatus, 5000);
+  // 面板一直开着时也检查新版本是否已下载完成（同一版本点过「稍后再说」不会重复弹）。
+  _updateReadyPollTimer = setInterval(checkUpdateReadyNotice, 30000);
   // 概览页的「数据总览」单独每 60 秒刷一次，而且只在概览页可见时才请求。
   _overviewPollTimer = setInterval(() => {
     const page = document.getElementById('page-overview');
@@ -11284,6 +11056,7 @@ function _startStatusPolling() {
 
 function _stopStatusPolling() {
   if (_statusPollTimer) { clearInterval(_statusPollTimer); _statusPollTimer = null; }
+  if (_updateReadyPollTimer) { clearInterval(_updateReadyPollTimer); _updateReadyPollTimer = null; }
   if (_overviewPollTimer) { clearInterval(_overviewPollTimer); _overviewPollTimer = null; }
   if (_overviewRetryTimer) { clearTimeout(_overviewRetryTimer); _overviewRetryTimer = null; }
 }
