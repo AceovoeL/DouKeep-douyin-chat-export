@@ -673,6 +673,10 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 }
 @keyframes modalFadeIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes modalSlideIn { from { opacity: 0; transform: translateY(5px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes modalFadeOut { from { opacity: 1; } to { opacity: 0; } }
+@keyframes modalSlideOut { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(5px) scale(0.98); } }
+.confirm-modal.closing { animation: modalFadeOut 0.18s ease-in forwards; pointer-events: none; }
+.confirm-modal.closing .confirm-dialog { animation: modalSlideOut 0.18s ease-in forwards; }
 
 /* ── 资源包（首次进面板时的下载提示 + 下载进度） ── */
 .pack-dialog { width: min(520px, 100%); }
@@ -1144,7 +1148,7 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .confirm-modal, .confirm-dialog, .log-box.show, .conv-list-box, .theme-dot.active { animation: none; }
+  .confirm-modal, .confirm-dialog, .confirm-modal.closing, .confirm-modal.closing .confirm-dialog, .log-box.show, .conv-list-box, .theme-dot.active { animation: none; }
   *, *::before, *::after {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
@@ -2224,7 +2228,7 @@ select, input[type=text], input[type=password], textarea {
 </div>
 <!-- 资源包：第一次进面板时间一句要不要下（图片是版权素材，不进仓库，见 NOTICE）。
      下载时显示「已处理/总数 + 进度条 + 百分比」，「关于」页也能再次打开这个弹窗。 -->
-<div id="emojiPackModal" class="confirm-modal" hidden>
+<div id="emojiPackModal" class="confirm-modal" hidden onclick="if(event.target===this)closeEmojiPackModal()">
   <div class="confirm-dialog pack-dialog" role="dialog" aria-modal="true" aria-labelledby="packModalTitle">
     <div class="confirm-head">
       <div class="confirm-icon pack-icon" aria-hidden="true">⤓</div>
@@ -4924,6 +4928,42 @@ function syncConfirmModalTexts() {
   else message.textContent = t(confirmModalMessageKey);
 }
 
+const panelModalCloseTimers = new WeakMap();
+const PANEL_MODAL_FADE_MS = 180;
+
+function openPanelModal(modal) {
+  if (!modal) return;
+  clearTimeout(panelModalCloseTimers.get(modal));
+  panelModalCloseTimers.delete(modal);
+  modal.classList.remove('closing');
+  modal.removeAttribute('hidden');
+}
+
+function closePanelModal(modal, afterHidden) {
+  if (!modal) {
+    if (afterHidden) afterHidden();
+    return;
+  }
+  if (modal.hidden) {
+    if (afterHidden) afterHidden();
+    return;
+  }
+  if (modal.classList.contains('closing')) return;
+  const finish = () => {
+    panelModalCloseTimers.delete(modal);
+    modal.classList.remove('closing');
+    modal.setAttribute('hidden', '');
+    if (afterHidden) afterHidden();
+  };
+  const canAnimate = typeof window.matchMedia === 'function';
+  if (!canAnimate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    finish();
+    return;
+  }
+  modal.classList.add('closing');
+  panelModalCloseTimers.set(modal, setTimeout(finish, PANEL_MODAL_FADE_MS));
+}
+
 function openConfirmModal(messageKey, options = {}) {
   return new Promise(resolve => {
     const modal = document.getElementById('confirmModal');
@@ -4939,7 +4979,7 @@ function openConfirmModal(messageKey, options = {}) {
     confirmModalOkKey = options.okKey || 'fullScrapeConfirmOk';
     confirmModalPreviousFocus = document.activeElement;
     syncConfirmModalTexts();
-    modal.removeAttribute('hidden');
+    openPanelModal(modal);
     requestAnimationFrame(() => document.getElementById('confirmModalCancel')?.focus());
   });
 }
@@ -4950,14 +4990,15 @@ function closeConfirmModal(confirmed) {
   const previousFocus = confirmModalPreviousFocus;
   confirmModalResolver = null;
   confirmModalPreviousFocus = null;
-  confirmModalMessageKey = '';
-  confirmModalMessageHtmlKey = '';
-  // 标题和按钮还回默认那一套：不然下一次「确认全量采集」上会顶着「停止服务」的字
-  confirmModalTitleKey = 'fullScrapeConfirmTitle';
-  confirmModalOkKey = 'fullScrapeConfirmOk';
-  document.getElementById('confirmModal')?.setAttribute('hidden', '');
-  syncConfirmModalTexts();
-  previousFocus?.focus?.();
+  closePanelModal(document.getElementById('confirmModal'), () => {
+    confirmModalMessageKey = '';
+    confirmModalMessageHtmlKey = '';
+    // 标题和按钮还回默认那一套：不然下一次「确认全量采集」上会顶着「停止服务」的字
+    confirmModalTitleKey = 'fullScrapeConfirmTitle';
+    confirmModalOkKey = 'fullScrapeConfirmOk';
+    syncConfirmModalTexts();
+    previousFocus?.focus?.();
+  });
   resolve(!!confirmed);
 }
 
@@ -5352,7 +5393,7 @@ function syncJobErrorUI(info) {
     if (isNew) {
       jobErrorTotal = Math.max(1, (error.remaining_ms || 0) / 1000);
       jobErrorDeadline = performance.now() + Math.max(0, error.remaining_ms || 0);
-      document.getElementById('scrapeErrorModal')?.removeAttribute('hidden');
+      openPanelModal(document.getElementById('scrapeErrorModal'));
       requestAnimationFrame(() => document.getElementById('scrapeErrorIgnoreBtn')?.focus());
     }
     renderJobErrorDialog();
@@ -5445,7 +5486,7 @@ function hideJobErrorDialog() {
   if (jobErrorView) jobErrorHandledId = jobErrorView.id;
   jobErrorView = null;
   stopJobErrorTicker();
-  document.getElementById('scrapeErrorModal')?.setAttribute('hidden', '');
+  closePanelModal(document.getElementById('scrapeErrorModal'));
 }
 
 async function ignoreJobError() {
@@ -6970,14 +7011,14 @@ function showQueueModal(wanted, busyLabel) {
   if (title) title.textContent = t('queueTitle');
   if (message) message.textContent = t('queueBody', wanted, busyLabel || t('queueSomeJob'));
   queueModalFocus = document.activeElement;
-  modal.hidden = false;
+  openPanelModal(modal);
 }
 
 function closeQueueModal() {
   const modal = document.getElementById('queueModal');
-  if (modal) modal.hidden = true;
-  if (queueModalFocus && queueModalFocus.focus) queueModalFocus.focus();
+  const focusTarget = queueModalFocus;
   queueModalFocus = null;
+  closePanelModal(modal, () => focusTarget?.focus?.());
 }
 
 document.addEventListener('keydown', event => {
@@ -7988,7 +8029,7 @@ function openPublicModal() {
   publicModalMode = 'form';
   publicFollowJob = false;
   publicAuthUrl = '';
-  publicEl('publicModal').hidden = false;
+  openPanelModal(publicEl('publicModal'));
   publicEl('publicModalTitle').textContent = t('pubModalTitle');
   publicEl('publicModalDesc').textContent = t('pubModalDesc');
   publicEl('publicDomainLabel').textContent = t('pubDomainLabel');
@@ -8050,7 +8091,7 @@ async function savePublicPassword() {
 }
 
 function closePublicModal() {
-  publicEl('publicModal').hidden = true;
+  closePanelModal(publicEl('publicModal'));
   const running = ((publicState || {}).job || {}).state === 'running';
   if (running) {
     // 后台这一趟还在挂：**别停轮询** —— 停了的话页面里那份状态会一直停在「进行中」，
@@ -8293,7 +8334,7 @@ async function openCloudflaredUpdateModal() {
   const job = d.update || {};
   if (job.state === 'running'
       || (cfUpdatePendingResult && (job.state === 'done' || job.state === 'error'))) {
-    publicEl('cfUpdateModal').hidden = false;
+    openPanelModal(publicEl('cfUpdateModal'));
     await renderCfUpdateModal();
     if (job.state === 'running') startCfUpdatePoll();
     return;
@@ -8324,7 +8365,7 @@ async function openCloudflaredUpdateModal() {
       setPublicStatus(cfUpdateErrorKey(body.error));
       return;
     }
-    publicEl('cfUpdateModal').hidden = false;
+    openPanelModal(publicEl('cfUpdateModal'));
     await renderCfUpdateModal();
     startCfUpdatePoll();
   } catch {
@@ -8373,7 +8414,7 @@ async function renderCfUpdateModal() {
 
   progress.hidden = state !== 'running';
   result.hidden = state === 'running' || state === 'idle';
-  publicEl('cfUpdateModal').hidden = false;
+  openPanelModal(publicEl('cfUpdateModal'));
 
   if (state === 'running') {
     publicEl('cfUpdateModalTitle').textContent = t('pubCfUpdateProgressTitle');
@@ -8489,7 +8530,7 @@ async function installCloudflaredManual() {
       return;
     }
     cfUpdatePendingResult = true;
-    publicEl('cfUpdateModal').hidden = false;
+    openPanelModal(publicEl('cfUpdateModal'));
     await renderCfUpdateModal();
     startCfUpdatePoll();
   } catch {
@@ -8519,7 +8560,7 @@ async function cancelCloudflaredUpdate() {
 }
 
 function closeCfUpdateModal() {
-  publicEl('cfUpdateModal').hidden = true;
+  closePanelModal(publicEl('cfUpdateModal'));
   const job = (publicState || {}).update || {};
   if (job.state === 'running') {
     startCfUpdatePoll();
@@ -9958,7 +9999,7 @@ function openUpdateModal(data) {
     range.textContent = 'v' + data.current_version + ' → v' + data.remote_version;
   }
   renderReleaseList(document.getElementById('updateModalRels'), data.versions);
-  if (modal) modal.removeAttribute('hidden');
+  openPanelModal(modal);
 }
 
 function closeUpdateModal() {
@@ -9966,7 +10007,7 @@ function closeUpdateModal() {
   // 不管怎么关掉的（稍后再说 / 点遮罩 / 更新中途失败），按钮都要还回来
   const ok = document.getElementById('updateModalOk');
   if (ok) ok.disabled = false;
-  document.getElementById('updateModal')?.setAttribute('hidden', '');
+  closePanelModal(document.getElementById('updateModal'));
 }
 
 function confirmUpdate() {
@@ -10639,7 +10680,7 @@ function maybeShowUpdateReady(data) {
 function showUpdateReadyModal(data) {
   if (!data || !data.update_ready) return;
   const modal = document.getElementById('updateReadyModal');
-  if (!modal || !modal.hidden) return;
+  if (!modal || (!modal.hidden && !modal.classList.contains('closing'))) return;
   updateReadyCurrent = data;
   const range = document.getElementById('updateReadyRange');
   if (range) range.textContent = 'v' + (data.from_version || '?') + ' → v' + (data.to_version || '?');
@@ -10648,13 +10689,12 @@ function showUpdateReadyModal(data) {
   if (err) { err.hidden = true; err.textContent = ''; }
   const btn = document.getElementById('updateReadyRestart');
   if (btn) { btn.disabled = false; btn.textContent = t('aboutUpdateRestartNow'); }
-  modal.removeAttribute('hidden');
+  openPanelModal(modal);
 }
 
 function closeUpdateReadyModal() {
   if (updateReadyRestarting) return;
-  const modal = document.getElementById('updateReadyModal');
-  if (modal) modal.setAttribute('hidden', '');
+  closePanelModal(document.getElementById('updateReadyModal'));
   if (updateReadyCurrent) updateReadyDismissedFor = updateReadyCurrent.to_version || '';
   updateReadyCurrent = null;
 }
@@ -10674,7 +10714,7 @@ async function restartUpdateService() {
       error.code = data.code;
       throw error;
     }
-    document.getElementById('updateReadyModal')?.setAttribute('hidden', '');
+    closePanelModal(document.getElementById('updateReadyModal'));
     setUpdatePending((updateReadyCurrent && updateReadyCurrent.to_version) || data.to_version || '');
     updateReadyRestarting = false;
     startServerWait();
@@ -10698,14 +10738,14 @@ let envCheckData = null;
 
 function openEnvCheck() {
   const modal = document.getElementById('envModal');
-  if (modal) modal.hidden = false;
+  if (modal) openPanelModal(modal);
   renderEnvResult();
   runEnvCheck();
 }
 
 function closeEnvModal() {
   const modal = document.getElementById('envModal');
-  if (modal) modal.hidden = true;
+  if (modal) closePanelModal(modal);
 }
 
 async function runEnvCheck() {
@@ -10968,12 +11008,12 @@ function openEmojiPackModal() {
   if (!modal) return;
   if (emojiPackState && emojiPackState.status === 'running') startEmojiPackPoll();
   renderEmojiPackModal();
-  modal.hidden = false;
+  openPanelModal(modal);
 }
 
 function closeEmojiPackModal() {
   const modal = document.getElementById('emojiPackModal');
-  if (modal) modal.hidden = true;
+  if (modal) closePanelModal(modal);
 }
 
 async function startEmojiPackDownload() {

@@ -69,13 +69,32 @@ else {
 
 # ============ 安装 Python 依赖（仅在未安装时） ============
 Write-Step "检查 Python 依赖是否已安装"
-& $venvPython -c "import fastapi, uvicorn" 2>$null
+& $venvPython -c "import fastapi, uvicorn, playwright" 2>$null
 if ($LASTEXITCODE -eq 0) {
     Write-Step "Python 依赖已安装，跳过 pip install"
 }
 else {
-    Write-Step "未检测到 Python 依赖，正在安装: python -m pip install -r requirements.txt"
-    & $venvPython -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+    # 清华源会对新版 pip 的 User-Agent 返回 403，pip 只报「找不到版本」；
+    # 国内源装不上就依次换备用源和官方源，全部失败才停止启动。
+    $pipIndexes = @(
+        @{ Name = "中科大镜像"; Url = "https://pypi.mirrors.ustc.edu.cn/simple" },
+        @{ Name = "清华镜像"; Url = "https://pypi.tuna.tsinghua.edu.cn/simple" },
+        @{ Name = "官方源"; Url = "https://pypi.org/simple" }
+    )
+    $pipInstalled = $false
+    foreach ($index in $pipIndexes) {
+        Write-Step "未检测到 Python 依赖，正在安装（$($index.Name)）: python -m pip install -r requirements.txt"
+        & $venvPython -m pip install -r requirements.txt -i $index.Url
+        if ($LASTEXITCODE -eq 0) {
+            $pipInstalled = $true
+            break
+        }
+        Write-Host "$($index.Name) 安装失败，换下一个源重试" -ForegroundColor Yellow
+    }
+    if (-not $pipInstalled) {
+        Write-Host "Python 依赖安装失败，请检查网络后重新运行 start.ps1；手动重试命令：$venvPython -m pip install -r requirements.txt" -ForegroundColor Red
+        exit 1
+    }
 }
 
 # ============ 准备 Playwright 浏览器内核（缺了自动下载） ============

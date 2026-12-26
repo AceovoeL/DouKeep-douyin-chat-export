@@ -197,11 +197,163 @@ def _complete(content, bodies):
         return False
 
 
+def _is_merge_content(content):
+    if not isinstance(content, dict):
+        return False
+    if str(content.get("aweType")) == "13600":
+        return True
+    return bool(content.get("upload_key_list") and content.get("msg_ids"))
+
+
+def _body_content(body):
+    if not isinstance(body, dict):
+        return {}
+    return _object(body.get("content"))
+
+
+def _body_list(value):
+    return value if isinstance(value, list) else None
+
+
+def _forward_ids(content):
+    try:
+        return {str(d["msg_id"]) for d in _list(content.get("msg_ids", []))}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return set()
+
+
+def _node_sources(body, content):
+    """返回当前合并转发节点选中的直接正文列表和两种来源是否完整。"""
+    downloaded = _body_list(body.get("forwarded_bodies")) if isinstance(body, dict) else None
+    inline = _body_list(content.get("inline_content"))
+    downloaded_ok = _complete(content, downloaded)
+    inline_ok = _complete(content, inline)
+    if downloaded_ok:
+        return downloaded, downloaded_ok, inline_ok
+    if inline_ok:
+        return inline, downloaded_ok, inline_ok
+    if downloaded is not None:
+        return downloaded, downloaded_ok, inline_ok
+    if inline is not None:
+        return inline, downloaded_ok, inline_ok
+    return [], downloaded_ok, inline_ok
+
+
+def _access_entry(body, content):
+    sid = str(body.get("server_message_id") or "")
+    if not re.fullmatch(r"[1-9][0-9]*", sid):
+        return None
+    conv = content.get("origin_conv_id")
+    if isinstance(conv, bool) or not re.fullmatch(r"[1-9][0-9]*", str(conv or "")):
+        conv = body.get("conversation_short_id")
+    if isinstance(conv, bool) or not re.fullmatch(r"[1-9][0-9]*", str(conv or "")):
+        return None
+    return {"msg_id": int(sid), "conv_id": int(conv)}
+
+
+def _nested_chains(body, content, parent_chain):
+    """嵌套转发可尝试的访问链：父链加自身、仅自身、父链、无链。"""
+    chains = []
+    entry = _access_entry(body, content)
+    if entry and parent_chain:
+        chains.append([*parent_chain, entry])
+    if entry:
+        chains.append([entry])
+    if parent_chain:
+        chains.append(list(parent_chain))
+    chains.append(None)
+    unique = []
+    seen = set()
+    for chain in chains:
+        key = json.dumps(chain, sort_keys=True, ensure_ascii=False)
+        if key not in seen:
+            seen.add(key)
+            unique.append(chain)
+    return unique
+
+
+async def _fetch_node_bodies(page, content, chains):
+    last_error = None
+    for chain in chains:
+        try:
+            async with asyncio.timeout(60):
+                bodies = await fetch_web_uploaded_bodies(page, content, access_chain=chain)
+        except Exception as exc:
+            last_error = exc
+            continue
+        if bodies:
+            return bodies, chain
+        last_error = ValueError("合并记录资源正文为空")
+    raise last_error if last_error is not None else ValueError("合并记录资源正文为空")
+
+
+async def _fill_merge_children(bodies, chain, page, depth, errors):
+    changed = False
+    failed = False
+    for body in bodies or []:
+        if not isinstance(body, dict) or depth > 32:
+            continue
+        content = _body_content(body)
+        if not _is_merge_content(content):
+            continue
+        child_changed, child_failed = await _fill_merge_node(
+            body, content, _nested_chains(body, content, chain), page, depth, errors,
+        )
+        changed = changed or child_changed
+        failed = failed or child_failed
+    return changed, failed
+
+
+async def _fill_merge_node(body, content, chains, page, depth, errors):
+    if depth > 32:
+        errors.append("ForwardTooDeep")
+        return False, True
+    changed = False
+    failed = False
+    active_chain = chains[0] if chains else None
+    direct, downloaded_ok, inline_ok = _node_sources(body, content)
+    if not (downloaded_ok or inline_ok) and content.get("upload_key_list") and _forward_ids(content):
+        try:
+            fetched, used_chain = await _fetch_node_bodies(page, content, chains or [None])
+        except Exception as exc:
+            errors.append(type(exc).__name__)
+            failed = True
+        else:
+            direct = fetched
+            body["forwarded_bodies"] = fetched
+            active_chain = used_chain
+            changed = True
+    child_changed, child_failed = await _fill_merge_children(
+        direct, active_chain, page, depth + 1, errors,
+    )
+    if child_changed:
+        changed = True
+        if body.get("forwarded_bodies") is not direct:
+            body["forwarded_bodies"] = direct
+    failed = failed or child_failed
+    return changed, failed
+
+
+def _forward_missing_fetchable(body, content, depth=0):
+    if depth > 32 or not _is_merge_content(content):
+        return False
+    direct, downloaded_ok, inline_ok = _node_sources(body, content)
+    if not (downloaded_ok or inline_ok) and content.get("upload_key_list") and _forward_ids(content):
+        return True
+    for child in direct:
+        if not isinstance(child, dict):
+            continue
+        child_content = _body_content(child)
+        if _is_merge_content(child_content) and _forward_missing_fetchable(child, child_content, depth + 1):
+            return True
+    return False
+
+
 def missing_body_conversations(rows):
     """带资源包但本地没有完整正文的合并转发，按会话统计条数。
 
-    rows 是 (msg_id, conv_id, raw_data) 序列。只统计新格式（带 upload_key_list）；
-    旧格式没有可下载的资源，仍由本地原始消息解析。
+    rows 是 (msg_id, conv_id, raw_data) 序列。外层正文完整、内层转发缺正文的
+    记录也要算进来；旧格式没有可下载资源，仍由本地原始消息解析。
     """
     grouped = {}
     for msg_id, conv_id, raw_data in rows:
@@ -210,9 +362,7 @@ def missing_body_conversations(rows):
             content = _object(raw.get("content_json"))
         except (ValueError, TypeError):
             continue
-        if str(content.get("aweType")) != "13600" or not content.get("upload_key_list"):
-            continue
-        if _complete(content, content.get("inline_content")) or _complete(content, raw.get("forwarded_bodies")):
+        if not _forward_missing_fetchable(raw, content):
             continue
         key = str(conv_id or "")
         entry = grouped.setdefault(key, {"conv_id": key, "count": 0, "msg_ids": []})
@@ -252,51 +402,69 @@ async def backfill_uploaded_forwards(page, conn, conv_id, short_id, *, gate=None
         try:
             raw = _object(original_raw)
             content = _object(raw.get("content_json"))
-            if str(content.get("aweType")) != "13600" or not content.get("upload_key_list"):
+            if str(content.get("aweType")) != "13600":
                 continue
-            if _complete(content, content.get("inline_content")) or _complete(content, raw.get("forwarded_bodies")):
-                stats["cached"] += 1
-                try:
-                    await _materialize_forward_media(
-                        page, content.get("inline_content") or raw.get("forwarded_bodies"), msg_id,
-                    )
-                except Exception as media_exc:
-                    print(log_text(f"  [forward] 媒体补全失败 {msg_id}: {type(media_exc).__name__}"))
-                report(msg_id, "already")
-                continue
+            chain = [{"msg_id": int(msg_id.removeprefix("srv_")), "conv_id": int(short_id)}]
+            direct, downloaded_ok, inline_ok = _node_sources(raw, content)
+            had_complete = downloaded_ok or inline_ok
             fetched = False
-            bodies = None
-            if backup:
-                old = conn.execute("SELECT raw_data FROM temp.msg_backup WHERE msg_id=?", (msg_id,)).fetchone()
-                if old:
-                    old_raw = _object(old[0])
-                    if _object(old_raw.get("content_json")) == content and _complete(content, old_raw.get("forwarded_bodies")):
-                        bodies = old_raw["forwarded_bodies"]
-                        stats["cached"] += 1
-            if bodies is None:
-                chain = [{"msg_id": int(msg_id.removeprefix("srv_")), "conv_id": int(short_id)}]
-                async with asyncio.timeout(60):
-                    bodies = await fetch_web_uploaded_bodies(page, content, access_chain=chain)
-                if not bodies:
-                    report(msg_id, "skipped", "empty")
+            cached_row = False
+            wrote = False
+            errors = []
+            if not had_complete:
+                used_backup = False
+                if backup:
+                    old = conn.execute("SELECT raw_data FROM temp.msg_backup WHERE msg_id=?", (msg_id,)).fetchone()
+                    if old:
+                        old_raw = _object(old[0])
+                        if _object(old_raw.get("content_json")) == content and _complete(content, old_raw.get("forwarded_bodies")):
+                            direct = _body_list(old_raw.get("forwarded_bodies")) or []
+                            raw["forwarded_bodies"] = direct
+                            cached_row = True
+                            used_backup = True
+                            wrote = True
+                if not used_backup and content.get("upload_key_list") and _forward_ids(content):
+                    async with asyncio.timeout(60):
+                        bodies = await fetch_web_uploaded_bodies(page, content, access_chain=chain)
+                    if not bodies:
+                        report(msg_id, "skipped", "empty")
+                        continue
+                    direct = bodies
+                    raw["forwarded_bodies"] = bodies
+                    fetched = True
+                    wrote = True
+            nested_changed, nested_failed = await _fill_merge_children(
+                direct, chain, page, 1, errors,
+            )
+            if nested_changed:
+                wrote = True
+                if raw.get("forwarded_bodies") is not direct:
+                    raw["forwarded_bodies"] = direct
+            if not had_complete and raw.get("forwarded_bodies") is not direct:
+                raw["forwarded_bodies"] = direct
+            if wrote:
+                # Preserve content_json and avoid overwriting a concurrently changed row.
+                cur = conn.execute("UPDATE messages SET raw_data=? WHERE msg_id=? AND raw_data=?",
+                                   (json.dumps(raw, ensure_ascii=False), msg_id, original_raw))
+                conn.commit()
+                if cur.rowcount == 0:
+                    stats["skipped"] = stats.get("skipped", 0) + 1
+                    report(msg_id, "skipped", "changed")
                     continue
+            if nested_failed:
+                stats["failed"] += 1
+                report(msg_id, "failed", errors[-1] if errors else "NestedForwardError")
+            elif fetched or nested_changed:
                 stats["succeeded"] += 1
-                fetched = True
-            raw["forwarded_bodies"] = bodies
-            # Preserve content_json and avoid overwriting a concurrently changed row.
-            cur = conn.execute("UPDATE messages SET raw_data=? WHERE msg_id=? AND raw_data=?",
-                               (json.dumps(raw, ensure_ascii=False), msg_id, original_raw))
-            conn.commit()
-            if cur.rowcount == 0:
-                # 这行在补全期间被采集流程改写了：这次没写进去，不该算成功。
-                if fetched:
-                    stats["succeeded"] -= 1
-                stats["skipped"] = stats.get("skipped", 0) + 1
-                report(msg_id, "skipped", "changed")
-                continue
-            report(msg_id, "ok")
+                report(msg_id, "ok")
+            elif cached_row:
+                stats["cached"] += 1
+                report(msg_id, "ok")
+            else:
+                stats["cached"] += 1
+                report(msg_id, "already")
             try:
-                await _materialize_forward_media(page, bodies, msg_id)
+                await _materialize_forward_media(page, direct, msg_id)
             except Exception as media_exc:
                 print(log_text(f"  [forward] 媒体补全失败 {msg_id}: {type(media_exc).__name__}"))
         except Exception as exc:

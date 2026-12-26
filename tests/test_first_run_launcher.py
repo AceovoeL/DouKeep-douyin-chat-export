@@ -63,6 +63,19 @@ def test_start_scripts_ensure_the_playwright_browser():
         assert "ensure_playwright_browser.py" in body, f"{name} 没有核对浏览器内核这一步"
 
 
+def test_start_script_switches_pip_source_when_install_fails():
+    """镜像拒绝请求时自动换源，全部失败就停下；别把装依赖失败当成启动成功继续跑。"""
+    body = _read(REPO_ROOT / "start.ps1")
+    for url in (
+        "https://pypi.tuna.tsinghua.edu.cn/simple",
+        "https://pypi.mirrors.ustc.edu.cn/simple",
+        "https://pypi.org/simple",
+    ):
+        assert url in body, f"start.ps1 缺少依赖源 {url}"
+    assert "foreach ($index in $pipIndexes)" in body
+    assert "Python 依赖安装失败" in body and "exit 1" in body
+
+
 def test_launcher_progress_has_a_hint_for_the_browser_step():
     """下载内核可能几分钟，进度窗口要能说明「这一步在干嘛、大概多久」。"""
     progress = _read(REPO_ROOT / "tools" / "launcher_progress.ps1")

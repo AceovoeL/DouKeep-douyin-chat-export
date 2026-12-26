@@ -392,11 +392,13 @@ async function openConversation(conv) {
         :sparkNote="activeConversation?.spark_note || ''"
         @close="insightsOpen = false"
       />
-      <UpdateRestartModal
-        v-if="updateReadyData"
-        :data="updateReadyData"
-        @later="updateReadyData = null"
-      />
+      <Transition name="modal-fade">
+        <UpdateRestartModal
+          v-if="updateReadyData"
+          :data="updateReadyData"
+          @later="updateReadyData = null"
+        />
+      </Transition>
     </div>
   </div>
 </template>

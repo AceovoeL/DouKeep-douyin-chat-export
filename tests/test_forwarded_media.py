@@ -374,3 +374,37 @@ def test_emoji_stored_as_png_with_webp_content_is_reused(tmp_path, monkeypatch):
         "url": {"url_list": ["https://cdn.example.com/obj/owxBrandNew"]},
     }, "1000000000000000047", report=fresh) == "emoji/owxBrandNew.webp"
     assert fresh == {"new": 1, "exists": 0}
+
+
+def test_nested_forward_media_materializes_and_queues_jobs(tmp_path, monkeypatch):
+    """内层转发里的图片附件和视频任务也要一起补到。"""
+    from extractor.im_media import collect_cenc_jobs, materialize_forward_card
+
+    images, _ = _patch_media(monkeypatch, tmp_path)
+    jpeg = b"\xff\xd8\xff" + b"JPEGDATA" * 8
+    monkeypatch.setattr("extractor.im_media._fetch", lambda url, timeout=20: _gcm(jpeg))
+    nested_media = str(int(SID) + 1)
+    nested_video = str(int(SID) + 2)
+    image_body = {
+        "server_message_id": int(SID),
+        "content": json.dumps({
+            "aweType": 2702,
+            "resource_url": {"skey": KEY, "origin_url_list": ["https://example.com/nested.jpg"]},
+        }),
+    }
+    video_body = {
+        "server_message_id": int(nested_video),
+        "content": json.dumps({"video": {"tkey": "tk", "skey": "sk", "vid": "v"}, "poster": {}}),
+    }
+    nested = {
+        "server_message_id": int(nested_media),
+        "content": json.dumps({"aweType": 13600}),
+        "forwarded_bodies": [image_body, video_body],
+    }
+    raw = json.dumps({"forwarded_bodies": [nested]})
+    got = materialize_forward_card(raw)
+    assert got["bodies"] == 3
+    assert got["new"] == 1
+    assert (images / "nested.jpg").read_bytes() == jpeg
+    jobs = collect_cenc_jobs(bodies=[nested])
+    assert any(job["file_id"] == nested_video for job in jobs)

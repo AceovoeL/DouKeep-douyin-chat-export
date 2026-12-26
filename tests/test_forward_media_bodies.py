@@ -268,3 +268,88 @@ def test_body_failure_does_not_block_media_and_video(temp_db, monkeypatch):
                             (f"srv_{OUTER}",)).fetchone())
     assert row["raw_data"] == original
     conn.close()
+
+
+def test_nested_complete_outer_fills_missing_inner_bodies(temp_db, monkeypatch):
+    """外层正文完整、内层转发缺正文时，也要拉取内层并写进外层正文树。"""
+    from backend import database
+    from backend.forwarded import resolve_forward
+    from extractor import forwarded
+
+    conn = database.get_db()
+    insert_conversation(conn, "0:1:1:2", "测试")
+    outer_id = OUTER + 1
+    nested_id = OUTER + 2
+    grand_ids = (OUTER + 3, OUTER + 4)
+    nested_cj = {
+        "aweType": 13600,
+        "msg_ids": [{"msg_id": sid} for sid in grand_ids],
+        "list_content": [{"msgid": grand_ids[0], "text": "摘要"}],
+        "skey": KEY,
+        "upload_key_list": [{"key": "douyin-im-merge-share/v01/nested", "count": 2}],
+        "origin_conv_id": 999,
+    }
+    nested_body = {
+        "server_message_id": nested_id,
+        "sender": 1,
+        "create_time": 1700000000000,
+        "content": json.dumps(nested_cj, ensure_ascii=False),
+    }
+    outer_cj = {
+        "aweType": 13600,
+        "msg_ids": [{"msg_id": nested_id}],
+        "list_content": [{"msgid": nested_id, "text": "[聊天记录]"}],
+        "skey": KEY,
+        "upload_key_list": [{"key": "douyin-im-merge-share/v01/outer", "count": 1}],
+    }
+    raw = {
+        "content_json": json.dumps(outer_cj, ensure_ascii=False),
+        "forwarded_bodies": [nested_body],
+    }
+    original = json.dumps(raw, ensure_ascii=False)
+    insert_message(conn, f"srv_{outer_id}", "0:1:1:2", 1, raw_data=original)
+    conn.commit()
+
+    targets = forwarded.missing_body_conversations([
+        (f"srv_{outer_id}", "0:1:1:2", original),
+    ])
+    assert targets == [{"conv_id": "0:1:1:2", "count": 1, "msg_ids": [f"srv_{outer_id}"]}]
+
+    calls = []
+
+    async def fetch(page, content, *, access_chain):
+        calls.append(access_chain)
+        assert content.get("msg_ids") == nested_cj["msg_ids"]
+        return [_body(sid, f"深层{n + 1}") for n, sid in enumerate(grand_ids)]
+
+    seen_media = []
+
+    async def no_media(page, bodies, msg_id):
+        seen_media.append(bodies)
+
+    monkeypatch.setattr(forwarded, "fetch_web_uploaded_bodies", fetch)
+    monkeypatch.setattr(forwarded, "_materialize_forward_media", no_media)
+
+    stats = asyncio.run(forwarded.backfill_uploaded_forwards(
+        None, conn, "0:1:1:2", "456",
+    ))
+    assert stats == {"succeeded": 1, "failed": 0, "cached": 0}
+    assert calls == [[
+        {"msg_id": outer_id, "conv_id": 456},
+        {"msg_id": nested_id, "conv_id": 999},
+    ]]
+    row = dict(conn.execute("SELECT * FROM messages WHERE msg_id=?",
+                            (f"srv_{outer_id}",)).fetchone())
+    saved = json.loads(row["raw_data"])
+    assert saved["content_json"] == json.dumps(outer_cj, ensure_ascii=False)
+    assert saved["forwarded_bodies"][0]["forwarded_bodies"] == [
+        _body(sid, f"深层{n + 1}") for n, sid in enumerate(grand_ids)
+    ]
+    # 打开外层记录时，内层转发的正文也能一起展开。
+    detail = resolve_forward(row, conn, fetch_media=False)
+    nested = detail["items"][0]["forward_detail"]
+    assert nested["complete"] and nested["available"] == 2
+    assert [item["content"] for item in nested["items"]] == ["深层1", "深层2"]
+    # 媒体补全拿到的是铺平后的整棵正文树（外层正文里已经带着内层转发）。
+    assert seen_media and seen_media[0][0]["forwarded_bodies"][0]["server_message_id"] == grand_ids[0]
+    conn.close()

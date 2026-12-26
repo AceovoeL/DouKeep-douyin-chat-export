@@ -130,7 +130,7 @@ onBeforeUnmount(stopWaiting)
 
 <template>
   <div class="confirm-modal update-ready-modal" @click.self="later">
-    <div class="confirm-dialog ab-dialog" role="dialog" aria-modal="true" aria-labelledby="viewerUpdateReadyTitle">
+    <div class="confirm-dialog ab-dialog modal-fade-panel" role="dialog" aria-modal="true" aria-labelledby="viewerUpdateReadyTitle">
       <div class="confirm-head">
         <div class="confirm-icon ab-icon" aria-hidden="true">⇪</div>
         <div style="min-width:0">

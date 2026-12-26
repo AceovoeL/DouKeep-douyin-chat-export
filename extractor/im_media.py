@@ -569,10 +569,35 @@ def iter_message_bodies(raw):
             yield body
 
 
+def _body_children(body):
+    """一条消息正文里再嵌的合并转发正文（body.forwarded_bodies 或 content.inline_content）。"""
+    content = body_content(body)
+    children = body.get("forwarded_bodies")
+    if not isinstance(children, list):
+        children = content.get("inline_content")
+    if not isinstance(children, list):
+        return []
+    return [child for child in children if isinstance(child, dict)]
+
+
+def _iter_forward_bodies(bodies, depth=0):
+    """遍历正文及其里面所有层级的合并转发正文。"""
+    if depth > 32:
+        return
+    for body in bodies or []:
+        if not isinstance(body, dict):
+            continue
+        yield body
+        yield from _iter_forward_bodies(_body_children(body), depth + 1)
+
+
 def collect_cenc_jobs(raw=None, bodies=None):
     jobs = []
     seen = set()
-    for body in (bodies if bodies is not None else iter_message_bodies(raw)):
+    source = _iter_forward_bodies(
+        bodies if bodies is not None else list(iter_message_bodies(raw))
+    )
+    for body in source:
         sid = media_file_id(body.get("server_message_id"))
         cj = body_content(body)
         video = cenc_video(cj)
@@ -615,7 +640,10 @@ def collect_live_photo_jobs(raw=None, bodies=None):
     """
     jobs = []
     seen = set()
-    for body in (bodies if bodies is not None else iter_message_bodies(raw)):
+    source = _iter_forward_bodies(
+        bodies if bodies is not None else list(iter_message_bodies(raw))
+    )
+    for body in source:
         sid = media_file_id(body.get("server_message_id"))
         cj = body_content(body)
         video = live_photo_cenc(cj)
@@ -637,7 +665,7 @@ def materialize_bodies(bodies, *, fetch=True, budget=None, stats=None):
     """
     budget = budget if budget is not None else [DIRECT_FETCH_BUDGET]
     paths = {}
-    for body in bodies or []:
+    for body in _iter_forward_bodies(bodies or []):
         if budget[0] <= 0:
             break
         sid = media_file_id((body or {}).get("server_message_id"))
@@ -676,7 +704,7 @@ def _save_body_card_assets(bodies, *, stats=None):
     from common.card_icons import card_icon_urls, save_card_icon
 
     result = {"new": 0, "exists": 0, "failed": 0}
-    for body in bodies or []:
+    for body in _iter_forward_bodies(bodies or []):
         cj = body_content(body)
         if not isinstance(cj, dict):
             continue
@@ -720,6 +748,7 @@ def materialize_forward_card(raw, *, fetch=True, budget=None):
     if not bodies:
         return {"bodies": 0, "new": 0, "existing": 0, "failed": 0,
                 "saved": 0, "covers": 0}
+    all_bodies = list(_iter_forward_bodies(bodies))
     stats = {"new": 0, "exists": 0}
     materialize_bodies(bodies, fetch=fetch, budget=budget, stats=stats)
     if fetch:
@@ -727,7 +756,7 @@ def materialize_forward_card(raw, *, fetch=True, budget=None):
     else:
         covers = {"new": 0, "exists": 0, "failed": 0}
     return {
-        "bodies": len(bodies),
+        "bodies": len(all_bodies),
         "new": stats["new"],
         "existing": stats["exists"],
         "failed": covers["failed"],
